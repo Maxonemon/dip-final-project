@@ -6,7 +6,7 @@ because nearby numbers often come from the same slide and the same microscope.
 Spreading them gives us many slides, species and microscopes.
 Images with no egg have no .xml: that is normal.
 
-Needs: pip install kaggle   and your Kaggle API token in C:\\Users\\<you>\\.kaggle\\kaggle.json
+Needs: pip install -U kaggle   and your Kaggle API token saved as C:\\Users\\<you>\\.kaggle\\access_token
 (Kaggle website > Settings > API > Create New Token).
 
 Run:  python scripts/get_subset.py 800
