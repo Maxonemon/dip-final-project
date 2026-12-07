@@ -189,7 +189,7 @@ Code: `scripts/train_yolo.py`.
 - **YOLOv8n** = the "nano" (smallest) version, 3 million parameters.
 - **Transfer learning:** it starts from weights trained on COCO (everyday photos), so it already knows edges and shapes. Then it is fine-tuned on our 298 training images.
 - **Settings:** 1 class ("egg", all species together, to be fair with the classical method), image size 640, batch 8, up to 30 epochs (1 epoch = the network sees every training image once), trained on a CPU (no GPU), seed 0.
-- **Confidence threshold:** chosen on the validation images (best F1), like the classical scorer (`scripts/yolo_threshold.py`).
+- **Confidence threshold:** 0.4, chosen on the validation images (best F1), like the classical scorer (`scripts/yolo_threshold.py`).
 - **No mask:** for the Dice score, I use the ellipse inside YOLO's box.
 
 ---
@@ -237,6 +237,7 @@ Code: `src/metrics.py`. The same code scores both methods.
 - The dataset gives only boxes. Dice needs the real outline.
 - I trace the outline of test eggs myself with `scripts/annotate_masks.py` (click around each egg). Saved in `data/masks.json`.
 - `scripts/dice.py` compares: classical ellipse vs my outline, YOLO ellipse-in-box vs my outline, and YOLO full box vs my outline.
+- **Status:** not done yet — I still have to trace the eggs. The Dice numbers will be added here after.
 
 ---
 
