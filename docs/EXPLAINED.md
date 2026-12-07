@@ -1,0 +1,269 @@
+# Helminth egg project — every step explained simply
+
+Project #8, DIP final project (DAUST). Read this before the oral defense.
+Every number here comes from the code in this repo. File names are given so you can open the code.
+
+---
+
+## 1. The project in 5 lines
+
+- **Images:** photos of stool smears (Kato-Katz) under a microscope. Some contain worm eggs.
+- **Goal:** find each egg, draw its outline, and count the eggs.
+- **Question:** can a classical method (no neural network) that knows "eggs are ellipses of a known size" do as well as a deep detector (YOLO)?
+- **Two methods, same data, same scoring:** my classical pipeline vs YOLOv8n.
+- **Short answer:** see section 8. The shape prior makes the classical method *much* better than a naive one, but YOLO is still clearly better.
+
+---
+
+## 2. The data
+
+**What it does:** gives us images and boxes around eggs.
+
+- Source: Kaggle "Helminth Image Dataset" (Oliver Higgins, University of Glasgow PhD). Slides from Brazil, Ethiopia, Tanzania and Uganda. The labels were checked by parasitologists of the Uganda Ministry of Health.
+- Full dataset (counted in my Kaggle notebook): 11,174 images, 11,092 label files, 13,789 egg boxes.
+- I used a **subset of 427 images**: about 55 images per species name, plus 40 images with no egg (to test false alarms). File: `data/raw/`.
+- Each label is a **box** (xmin, ymin, xmax, ymax) + species name, in Pascal VOC XML.
+- **Cleaning:** the same species is written in different ways ("hookworm" / "Hookworm", "Hymenolepis Nana" / "hymenolepsis nana"...). `scripts/prepare.py` merges them into 6 species.
+- **Split (fixed seed = 0, always the same):** train 298 images / 438 eggs, validation 64 / 82, test 65 / 105.
+  - train = learn things. validation = choose thresholds. test = final numbers only, touched once.
+- **Surprises found by looking at the images:** most are yellow smears, but some are grey, one is a pink round microscope field, and at least one is a **Shutterstock stock photo** with a watermark. Egg size changes a lot: hookworm boxes are about 20% of the image width, trichuris about 6%.
+
+**Why we care:** a method can only be as good as its data. Mixed microscopes and web images make the task harder for a classical method with fixed rules.
+
+---
+
+## 3. The classical pipeline (method C), step by step
+
+Code: `src/pipeline.py` (main), `src/flatfield.py`, `src/ellipses.py`, `src/descriptors.py`.
+All knobs are in `PARAMS` at the top of `src/pipeline.py`.
+
+### Step 1 — Resize to 1024 px wide
+
+- **What it does:** every image becomes 1024 pixels wide.
+- **Why:** the images come from different cameras (1024 px up to 4056 px). Same working size = same parameters work everywhere, and it is faster.
+- At the end we multiply back by the scale, so the results are in the original pixels.
+
+### Step 2 — Flat-field correction (even out the light)
+
+- **What it does:** the lamp is brighter in the centre. We remove this slow change of light.
+- **Formula:** `corrected(p) = image(p) / background(p) * mean(background)`
+  - background = the image blurred very strongly (Gaussian, sigma = 8% of the width). The blur erases the small eggs and keeps only the slow light pattern.
+- **Example (one pixel):**
+  - image = 120, background here = 150 (bright centre), mean background = 130
+  - corrected = 120 / 150 * 130
+  - = 0.8 * 130
+  - = 104
+  - At the dark edge: image = 90, background = 100 -> 90 / 100 * 130 = 117. Same egg, now similar brightness everywhere.
+- **Knob:** `sigma_frac` (0.08). Too small -> the blur keeps the eggs and erases them. Too big -> the light pattern is not removed.
+- **Limit:** on round microscope fields with a black border, the black corners make the background estimate wrong near the border.
+
+### Step 3 — Canny edges
+
+- **What it does:** finds thin lines where brightness changes fast. The egg shell is such a line.
+- **How (from class):** blur -> gradient (Sobel) -> keep only the local maximum across the edge (non-maximum suppression) -> two thresholds (hysteresis): strong edges (> high) are kept, weak edges (> low) are kept only if they touch a strong edge.
+- **We run it 3 times** and keep all results: (low 30, high 80, blur 1.5), (15, 40, 1.5) for faint eggs, (30, 80, 3.0) for grainy images. More settings = more eggs found; the scorer removes the wrong ones later.
+- **Knob:** `edge_settings`.
+
+### Step 4 — Fit an ellipse to every edge chain
+
+- **What it does:** each connected piece of edge ("chain") gets the ellipse that fits it best.
+- **How:** `cv2.fitEllipse` = least-squares ellipse fit (Fitzgibbon, 1999): it finds the ellipse that makes the sum of squared distances from the points to the ellipse as small as possible.
+- **Why it matters:** a broken shell (only an arc) still gives a good ellipse. My first try needed closed outlines, and lost most eggs because shells have gaps.
+- Chains shorter than 25% of the smallest egg's border are ignored (`min_arc` = 0.25): too short to fit anything.
+
+### Step 5 — The SIZE + SHAPE PRIOR
+
+- **What it does:** throws away ellipses with the wrong size or shape, before any expensive work.
+- **Size:** the long axis must be between `axis_min` and `axis_max` of the image width.
+  - Learned from the **training boxes only** (`scripts/learn_prior.py`): 2nd percentile = 0.032, median = 0.092, 98th percentile = 0.393.
+  - Why percentiles and not min / max: one strange box should not decide the rule.
+  - Example: image 1024 px wide -> long axis must be between 0.032 * 1024 = 33 px and 0.393 * 1024 = 402 px.
+- **Shape:** long / short axis <= 2.6 (`ratio_max`). Training boxes: median ratio 1.35, 98th percentile 2.43.
+- **Knobs to change live:** `axis_min`, `axis_max`, `ratio_max`.
+
+### Step 6 — The vote (Hough idea): does this ellipse really have an edge all around?
+
+- **What it does:** walks around the fitted ellipse (90 points). At each point it asks two questions:
+  1. Is there a strong edge here? (gradient magnitude >= `grad_min` = 4)
+  2. Does the edge point **straight out** from the ellipse, like a spoke of a wheel?
+- **Formula for question 2:** `cos(angle) = |g . n| / |g|`
+  - g = gradient vector (gx, gy) from Sobel, n = unit normal of the ellipse at that point
+  - YES if cos >= `align` = 0.9 (the angle is less than about 25 degrees)
+- **support = number of YES / number of points**
+- **Example:**
+  - At one point: g = (3, 4), so |g| = 5. The normal is n = (0.6, 0.8).
+  - g . n = 3 * 0.6 + 4 * 0.8 = 1.8 + 3.2 = 5.0
+  - cos = 5.0 / 5 = 1.0 -> YES (perfectly aligned).
+  - If 80 of the 90 points say YES: support = 80 / 90 = 0.89.
+- **Why direction matters:** in grainy texture there are edges everywhere, so without the direction test every random ellipse got "support" (my test: 65 false ellipses per image). Texture edges point in random directions, so they fail the cos test.
+- **Link with class:** this is the Hough transform idea — edge pixels **vote** for a shape. Instead of a full Hough accumulator over all ellipse parameters (5 parameters, very slow), we get the ellipse from the chain fit and then count the votes for it.
+- Candidates with support < `support_min` (0.55) are dropped.
+
+### Step 7 — Remove duplicates (NMS)
+
+- **What it does:** when two candidates cover the same egg, keep the better one.
+- Two boxes overlap too much if IoU > 0.5 (between candidates) or > 0.3 (final eggs). IoU is explained in section 6.
+
+### Step 8 — 9 descriptors for each candidate
+
+Code: `src/descriptors.py`. The ellipse cuts 3 zones:
+- **inside** = the ellipse shrunk to 70% (egg content)
+- **rim** = between 70% and 100% (the shell)
+- **ring** = between 100% and 140% (the background around the egg)
+
+| Descriptor | Plain meaning |
+|---|---|
+| support | the vote of step 6 |
+| strength | how strong those edges are (divided by the image's median edge) |
+| log_size | log(long axis / image width) |
+| ratio | long axis / short axis (1 = circle) |
+| in_vs_out | inside brightness - ring brightness |
+| in_texture | how much the inside varies (standard deviation) |
+| in_vs_img | inside brightness - median brightness of the image |
+| rim_vs_in | rim brightness - inside brightness |
+| sat_vs_out | inside colour saturation - ring saturation (eggs are often more yellow / brown) |
+
+All brightness differences are divided by the image's standard deviation, so dark and bright images give comparable numbers.
+
+**Why we care:** my error pictures showed the false eggs are mostly **air bubbles** (bright inside), **fat drops**, and **dark solid dirt**. These descriptors can tell them apart from eggs.
+
+### Step 9 — The scorer (logistic regression)
+
+- **What it does:** turns the 9 numbers into one score between 0 and 1 = "how egg-like".
+- **Formula:**
+  - each descriptor is standardised: `x' = (x - mean) / std` (mean and std from training candidates)
+  - `z = bias + w1 * x1' + w2 * x2' + ... + w9 * x9'`
+  - `score = 1 / (1 + e^(-z))`
+- **Training** (`scripts/train_scorer.py`): run steps 1-8 on the training images -> 4,367 candidates. A candidate is "egg" (1) if it overlaps a real egg box with IoU >= 0.5 -> 254 are eggs. `class_weight="balanced"` because there are 16 times more non-eggs.
+- **Learned weights** (bias = -1.84):
+
+| Descriptor | Weight | Reading |
+|---|---|---|
+| support | +1.29 | most important: good vote = egg |
+| log_size | +1.13 | bigger candidates are more often eggs (small round things are often dirt) |
+| in_vs_out | +0.78 | inside a bit brighter than around = egg (dark solid dirt is the opposite) |
+| ratio | -0.77 | very long ellipses are less often eggs |
+| sat_vs_out | +0.74 | more colour inside = egg |
+| strength | -0.49 | extremely strong edges = often dark dirt or bubbles |
+| in_texture | +0.39 | egg content has some texture |
+| rim_vs_in | -0.16 | small effect |
+| in_vs_img | -0.10 | small effect |
+
+- **Worked example, real candidate (image 1622.jpg, the big egg):**
+  - Each part = weight * standardised value. The biggest parts:
+  - support 0.92 -> +2.55
+  - log_size -1.63 -> +4.06
+  - strength 7.9 -> -0.49
+  - sat_vs_out 0.21 -> +0.34
+  - ratio 1.49 -> +0.62
+  - small others: -0.46, +0.04, -0.04, -0.04
+  - z = -1.84 + 2.55 + 4.06 - 0.49 + 0.34 + 0.62 - 0.46 + 0.04 - 0.04 - 0.04 = 4.74 (code: 4.75, rounding)
+  - score = 1 / (1 + e^(-4.75)) = 1 / (1 + 0.0087) = 0.99 -> EGG
+  - A rejected candidate in the same image: support 0.57, ratio 2.57 -> z = -5.73 -> score = 0.003 -> not an egg.
+- **Threshold:** keep score >= 0.8. Chosen on the **validation** images (the threshold with the best F1). Not on the test images.
+- **Knob:** `score_min`. Lower -> more eggs found, more false alarms. Higher -> fewer false alarms, more missed eggs.
+- **Is this still classical?** Yes: the features are hand-made image measurements, and logistic regression is a linear model with 10 numbers I can show and explain. There is no neural network and no learned image filter.
+
+### Output = segmentation for free
+
+The final egg = its fitted ellipse. So the classical method gives a **mask** (the filled ellipse), not just a box. YOLO gives only a box.
+
+---
+
+## 4. Why the first classical try failed (method A, the baseline)
+
+Code: `src/baseline_watershed.py`. Steps: flat-field -> grey -> Otsu threshold -> morphology -> watershed -> ellipse fit -> rules.
+
+- **Otsu** picks the threshold that best separates two groups of pixel values (it maximises the variance *between* the two groups). In these images, the darkest things are **dirt**, not eggs. Eggs are often the same colour as the background, with only a thin shell. So Otsu selected dirt, or half the image when the contrast was low.
+- **Watershed** (distance transform + water rising from the peaks, dams where the lakes meet) cut every big dirt blob into many small round pieces. Each piece looked like a small ellipse -> about **32 false eggs per image**.
+- Result on the test images: F1 = 0.02. This is the "before" number.
+- **Lesson:** for these eggs, the useful signal is the **shape of the outline**, not the darkness. That is why method C uses edges + ellipse votes.
+
+---
+
+## 5. YOLO (the deep baseline)
+
+Code: `scripts/train_yolo.py`.
+
+- **What it does:** one neural network looks at the whole image **once** and outputs boxes + a confidence for each box.
+- **YOLOv8n** = the "nano" (smallest) version, 3 million parameters.
+- **Transfer learning:** it starts from weights trained on COCO (everyday photos), so it already knows edges and shapes. Then it is fine-tuned on our 298 training images.
+- **Settings:** 1 class ("egg", all species together, to be fair with the classical method), image size 640, batch 8, up to 30 epochs (1 epoch = the network sees every training image once), trained on a CPU (no GPU), seed 0.
+- **Confidence threshold:** chosen on the validation images (best F1), like the classical scorer (`scripts/yolo_threshold.py`).
+- **No mask:** for the Dice score, I use the ellipse inside YOLO's box.
+
+---
+
+## 6. How we score (with examples)
+
+Code: `src/metrics.py`. The same code scores both methods.
+
+### IoU (Intersection over Union)
+- **Formula:** IoU = area of overlap / area of union
+- **Example:** box A = (0, 0, 10, 10), box B = (5, 0, 15, 10)
+  - overlap = 5 * 10 = 50
+  - union = 100 + 100 - 50 = 150
+  - IoU = 50 / 150 = 0.33
+- A detection is correct (TP) if IoU >= 0.5 with a real egg that is not already taken.
+
+### Precision, recall, F1
+- TP = correct detections, FP = false alarms, FN = missed eggs
+- precision = TP / (TP + FP)  -> "of what I found, how much is right?"
+- recall = TP / (TP + FN)  -> "of the real eggs, how many did I find?"
+- F1 = 2 * P * R / (P + R)
+- **Example (method C on the test images):** TP = 35, FP = 41, FN = 70
+  - precision = 35 / (35 + 41) = 35 / 76 = 0.46
+  - recall = 35 / (35 + 70) = 35 / 105 = 0.33
+  - F1 = 2 * 0.46 * 0.33 / (0.46 + 0.33) = 0.304 / 0.79 = 0.38 (the code uses the exact values 35/76 and 35/105 and gets 0.387)
+
+### mAP@0.5 (average precision)
+- Sort all detections by score. Go down the list, compute precision and recall after each one. AP = area under the precision-recall curve.
+- It does not need a threshold: it checks if the **ranking** is good (real eggs get higher scores than false alarms).
+- We have 1 class, so mAP = AP.
+
+### Count error
+- For each image: |number found - number of real eggs|. Then the average over all test images.
+- Example: 3 real eggs, 2 found -> error 1.
+
+### Dice (for the masks)
+- **Formula:** Dice = 2 * |A and B| / (|A| + |B|)
+- **Example:** true mask 100 pixels, my mask 80 pixels, overlap 70 pixels
+  - Dice = 2 * 70 / (100 + 80) = 140 / 180 = 0.78
+
+---
+
+## 7. My own data
+
+- The dataset gives only boxes. Dice needs the real outline.
+- I trace the outline of test eggs myself with `scripts/annotate_masks.py` (click around each egg). Saved in `data/masks.json`.
+- `scripts/dice.py` compares: classical ellipse vs my outline, YOLO ellipse-in-box vs my outline, and YOLO full box vs my outline.
+
+---
+
+## 8. Results
+
+(filled in after the final test run, see `results/test_table.md`)
+
+---
+
+## 9. Failure cases
+
+(filled in after the final test run)
+
+---
+
+## 10. Live demo (oral defense)
+
+```
+python scripts/demo.py data/raw/1622.jpg                       # normal run, 6-panel picture
+python scripts/demo.py NEW_IMAGE.jpg --yolo                     # any new image, classical + YOLO
+python scripts/demo.py NEW_IMAGE.jpg --set support_min=0.75     # stricter vote -> fewer candidates
+python scripts/demo.py NEW_IMAGE.jpg --set score_min=0.5        # looser scorer -> more eggs, more false alarms
+python scripts/demo.py NEW_IMAGE.jpg --set axis_min=0.1         # size prior: only big eggs
+python scripts/demo.py NEW_IMAGE.jpg --set use_scorer=false score_min=0.8   # method B (no scorer)
+```
+
+The picture is saved in `results/demo/<name>_steps.jpg`:
+1 original, 2 flat-field, 3 Canny edges, 4 all ellipse candidates (green = high support, red = low), 5 candidates kept by the scorer with their score, 6 final eggs (+ YOLO in blue).
+
+**What to say when you change a knob:** name the step, say what the knob does, predict what will change, then run it.
