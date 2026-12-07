@@ -240,15 +240,43 @@ Code: `src/metrics.py`. The same code scores both methods.
 
 ---
 
-## 8. Results
+## 8. Results (test images, never used for tuning)
 
-(filled in after the final test run, see `results/test_table.md`)
+| Method | Precision | Recall | F1 | mAP@0.5 | Count error (eggs/image) | Seconds/image |
+|---|---|---|---|---|---|---|
+| A: threshold + watershed | 0.01 | 0.21 | 0.02 | 0.04 | 33.71 | 0.54 |
+| B: edge ellipses + vote + size prior | 0.24 | 0.35 | 0.29 | 0.18 | 1.77 | 0.38 |
+| C: B + descriptors + scorer | 0.46 | 0.33 | 0.39 | 0.22 | 1.00 | 0.34 |
+| C without size prior | 0.43 | 0.33 | 0.37 | 0.22 | 1.03 | 4.43 |
+| YOLOv8n (deep) | 0.88 | 0.77 | 0.82 | 0.87 | 0.51 | 0.11 |
+
+Test set: 65 images, 105 eggs. A detection counts if IoU >= 0.5.
+
+How to read it:
+- **A -> B (edges + ellipse vote + size prior):** F1 goes from 0.02 to 0.29, and the count error from 33.7 to 1.8 eggs per image. The shape idea is what makes classical work at all here.
+- **B -> C (descriptors + scorer):** precision goes from 0.24 to 0.46 (half the false alarms are removed), recall stays about the same (0.35 -> 0.33). F1 0.29 -> 0.39.
+- **C without the size prior:** almost the same accuracy (F1 0.37 vs 0.39) but **13 times slower** (4.43 vs 0.34 s per image), because thousands more ellipses must be checked. The scorer already uses `log_size`, so it partly learns the size rule by itself. So in my method, the size prior mostly buys **speed**, and a little precision.
+- **YOLO vs C:** YOLO is clearly better: F1 0.82 vs 0.39, mAP 0.87 vs 0.22, count error 0.51 vs 1.00, and it is even faster (0.11 s per image on a CPU).
+- **The big limit of C is recall (0.33):** on the training images only 58% of the eggs even become a candidate (step 3-6). An egg that is never a candidate can never be found.
+
+**Answer to my question:** No. With a shape prior, classical segmentation becomes about 20 times better than a naive classical method, but it is not competitive with a small deep detector on this dataset. It can still win on some images: on 5170.jpg it found 4 of 5 small dark-rimmed eggs, YOLO found 2.
+
+**Fair comparison, what I did:** same images, same split, same scoring code, same IoU rule; both thresholds chosen on validation; YOLO used 1 class like the classical method.
+**What is not perfectly fair:** YOLO learns from the images directly; my method learns only 10 numbers (scorer) + 2 numbers (size prior). YOLO was trained on a CPU for only 30 epochs: with a GPU and more data it would probably be even better.
 
 ---
 
-## 9. Failure cases
+## 9. Failure cases (pictures in `results/failures/`)
 
-(filled in after the final test run)
+Red box = real egg, green = correct detection, magenta = false alarm.
+
+1. **Very small eggs** (`C_7082.jpg`, `C_6985.jpg`, `C_6837.jpg`): some eggs are only about 20-30 px long, at the bottom of the size prior. Their edge chains are too short to fit a good ellipse (`min_arc`), so they never become candidates. -> Missed eggs.
+2. **Round dirt that IS an ellipse of egg size** (`C_2359.jpg`, `C_7082.jpg`, `C_393.jpg`): grey round particles with a clean oval outline. They pass the vote and the size prior, and the scorer is not always sure. This is the **main limit of a shape prior**: it cannot separate two objects that have the same shape. YOLO also uses texture and context inside the box, so it makes fewer of these errors.
+3. **Different microscope / low contrast** (`C_9722.jpg`): grey, low-contrast image. The shells are too faint for Canny with my thresholds. Fixed thresholds do not fit every microscope.
+4. **No egg at all** (`C_393.jpg`): an image with no egg still gets 3 false alarms from round debris.
+5. **Both methods fail** (`Y_2178.jpg`): large pale eggs on a dark orange, textured background, with low contrast at the shell. And `Y_317.jpg`: two labelled eggs I can hardly see myself -> some labels may be doubtful.
+
+What could fix them: adaptive Canny thresholds per image (e.g. from the median gradient), a second scale for small eggs (work at 2048 px), a texture descriptor (e.g. LBP / Haralick) in the scorer, and cleaning the dataset (remove stock photos, check faint labels).
 
 ---
 
