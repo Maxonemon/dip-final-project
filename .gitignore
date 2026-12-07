@@ -2,3 +2,4 @@ data/
 runs/
 *.pt
 __pycache__/
+runs_yolo.log
