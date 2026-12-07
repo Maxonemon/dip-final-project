@@ -23,7 +23,7 @@ from src.data import load_folder, split  # noqa: E402
 SPECIES = {
     "ascaris": "ascaris", "trichuris": "trichuris", "hookworm": "hookworm",
     "s.mansoni": "s_mansoni", "taenia": "taenia", "hymenolepis": "hymenolepis",
-    "hymenolepis nana": "hymenolepis",
+    "hymenolepis nana": "hymenolepis", "hymenolepsis nana": "hymenolepis",
 }
 
 

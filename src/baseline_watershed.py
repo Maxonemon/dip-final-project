@@ -1,4 +1,4 @@
-"""The classical pipeline: find eggs with image processing only (no training).
+"""BASELINE (method A): threshold + watershed + ellipse rules. Kept to show WHY we needed edges + voting.
 
 Steps (each one is a function below, so you can show and explain it alone):
   1. flat_field      -> even out the light            (src/flatfield.py)
