@@ -5,6 +5,7 @@ Examples (in class):
   python scripts/demo.py my_new_image.jpg --set support_min=0.7
   python scripts/demo.py my_new_image.jpg --set axis_min=0.05 axis_max=0.2 score_min=0.6
   python scripts/demo.py my_new_image.jpg --yolo          (also run YOLO, side by side)
+  python scripts/demo.py my_new_image.jpg --set regions=false   (switch off the watershed candidates)
 
 Output: results/demo/<image name>_steps.jpg  (6 panels) and the egg count printed.
 Panels: 1 original | 2 flat-field | 3 edges | 4 all ellipse candidates (colour = support)
@@ -39,7 +40,7 @@ def main():
     extra = {}
     for kv in a.set:
         k, v = kv.split("=")
-        extra[k] = float(v) if k != "use_scorer" else v.lower() in ("1", "true")
+        extra[k] = v.lower() == "true" if v.lower() in ("true", "false") else float(v)   # on/off or a number
     p = load_params(extra)
     img = cv2.imread(a.image)
     if img is None:
