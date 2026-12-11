@@ -23,6 +23,7 @@ PARAMS = dict(
     work_width=1024,      # we shrink every image to this width first (speed + same scale for all)
     sigma_frac=0.08,      # flat-field blur size (fraction of width)
     blur=2.0,             # small blur before threshold, removes pixel noise
+    contrast=0,           # 0 = "darker than background", 1 = "different from the local background" (darker OR lighter)
     thresh_offset=0,      # added to the Otsu threshold: + = stricter, - = looser
     close_px=5,           # closing radius: joins broken egg shells
     min_area_frac=2e-4,   # objects smaller than this (fraction of image area) are noise
@@ -33,6 +34,17 @@ PARAMS = dict(
     solidity_min=0.85,    # area / convex hull area: eggs have no big holes in their outline
     fit_min=0.75,         # overlap between the object and its fitted ellipse (IoU)
 )
+
+
+def to_contrast(img, mode):
+    """mode 0: 255 - grey (dark things become bright).
+    mode 1: |grey - local background|, local background = median filter 51 px.
+    Mode 1 also finds eggs that are LIGHTER than the background."""
+    if mode == 0:
+        return to_darkness(img)
+    grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    bg = cv2.medianBlur(grey, 51)
+    return cv2.absdiff(grey, bg)
 
 
 def to_darkness(img):
@@ -82,22 +94,32 @@ def split(mask, p):
 
 
 def describe(labels):
-    """For each object: fit an ellipse and measure its shape."""
+    """For each object: fit an ellipse and measure its shape.
+    (Each object is processed inside its own small window, not the whole image: same result, much faster.)"""
     out = []
-    for lab in range(1, labels.max() + 1):
-        obj = (labels == lab).astype(np.uint8)
-        cnts, _ = cv2.findContours(obj, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    H, W = labels.shape
+    for lab, sl in enumerate(ndi.find_objects(labels), 1):
+        if sl is None:
+            continue
+        y0, x0 = sl[0].start, sl[1].start
+        obj_small = (labels[sl] == lab).astype(np.uint8)
+        cnts, _ = cv2.findContours(obj_small, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         if not cnts:
             continue
-        c = max(cnts, key=cv2.contourArea)
+        c = max(cnts, key=cv2.contourArea) + np.array([[x0, y0]])
         if len(c) < 5:                      # an ellipse needs at least 5 points
             continue
         area = cv2.contourArea(c)
         hull = cv2.contourArea(cv2.convexHull(c))
         (cx, cy), (d1, d2), ang = cv2.fitEllipse(c)   # least-squares ellipse (Fitzgibbon)
         major, minor = max(d1, d2), max(min(d1, d2), 1e-6)
-        ell = np.zeros_like(obj)
-        cv2.ellipse(ell, ((cx, cy), (d1, d2), ang), 1, -1)
+        # window that holds both the object and its ellipse
+        ex, ey, ew, eh = cv2.boundingRect(cv2.boxPoints(((cx, cy), (d1, d2), ang)).astype(np.int32))
+        wx0, wy0 = max(0, min(ex, x0) - 2), max(0, min(ey, y0) - 2)
+        wx1, wy1 = min(W, max(ex + ew, sl[1].stop) + 2), min(H, max(ey + eh, sl[0].stop) + 2)
+        obj = (labels[wy0:wy1, wx0:wx1] == lab)
+        ell = np.zeros(obj.shape, np.uint8)
+        cv2.ellipse(ell, ((cx - wx0, cy - wy0), (d1, d2), ang), 1, -1)
         inter = np.logical_and(ell, obj).sum()
         union = np.logical_or(ell, obj).sum()
         out.append(dict(cx=cx, cy=cy, major=major, minor=minor, angle=ang, ellipse=((cx, cy), (d1, d2), ang),
@@ -124,7 +146,7 @@ def run(img, p=None, debug=False):
     s = p["work_width"] / img.shape[1]
     small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     ff = flat_field(small, p["sigma_frac"])
-    dark = to_darkness(ff)
+    dark = to_contrast(ff, int(p["contrast"]))
     mask, t = threshold(dark, p)
     mask = clean(mask, p)
     labels = split(mask, p)

@@ -61,31 +61,81 @@ def vote(gx, gy, mag, ell, align, grad_min):
     return support, strength, box
 
 
-def candidates(grey, p):
-    """All ellipse candidates for one image (in work-image pixels).
-    We run the edge step with a few settings (normal, low-contrast, smooth)
-    and keep everything: this finds more eggs; the scorer removes the wrong ones."""
-    H, W = grey.shape
-    amin, amax = p["axis_min"] * W, p["axis_max"] * W
+def auto_thresholds(grey, blur, pct):
+    """Adaptive Canny thresholds (fix a): high = the pct-th percentile of this image's
+    gradient strength, low = 0.4 * high. A faint image gets lower thresholds by itself."""
+    b = cv2.GaussianBlur(grey, (0, 0), blur).astype(np.uint8)
+    gx = cv2.Sobel(b, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(b, cv2.CV_32F, 0, 1, ksize=3)
+    hi = float(np.percentile(np.abs(gx) + np.abs(gy), pct))   # Canny uses |gx| + |gy| by default
+    hi = max(hi, 10.0)
+    return 0.4 * hi, hi
+
+
+def check(ell, grad, p, amin, amax):
+    """Size + shape prior, then the vote. Returns a candidate dict or None."""
+    gx, gy, mag, med = grad
+    (cx, cy), (d1, d2), ang = ell
+    major, minor = max(d1, d2), min(d1, d2)
+    if not (amin <= major <= amax) or minor < 1 or major / minor > p["ratio_max"]:
+        return None                                      # SIZE + SHAPE PRIOR
+    v = vote(gx, gy, mag, ell, p["align"], p["grad_min"])
+    if v is None or v[0] < p["support_min"]:
+        return None
+    support, strength, (x, y, w, h) = v
+    return dict(ellipse=ell, box=(x, y, x + w, y + h), support=support, strength=strength / med)
+
+
+def gradient(grey, blur):
+    gs = cv2.GaussianBlur(grey, (0, 0), blur)
+    gx = cv2.Sobel(gs, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gs, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.hypot(gx, gy) + 1e-6
+    return gx, gy, mag, float(np.median(mag)) + 1e-6
+
+
+def edge_candidates(grey, p, amin, amax, settings, source):
     out = []
-    for lo, hi, blur in p["edge_settings"]:
-        e, gx, gy, mag = edges_and_gradient(grey, lo, hi, blur, max(blur, p["grad_blur"]))
+    for setting in settings:
+        if setting[0] == "auto":                         # ("auto", percentile, blur)
+            _, pct, blur = setting
+            lo, hi = auto_thresholds(grey, blur, pct)
+        else:
+            lo, hi, blur = setting
+        e = cv2.Canny(cv2.GaussianBlur(grey, (0, 0), blur).astype(np.uint8), lo, hi)
+        grad = gradient(grey, max(blur, p["grad_blur"]))
         chains, _ = cv2.findContours(e, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
         min_len = np.pi * amin * p["min_arc"]          # a chain must cover part of the smallest egg
         for c in chains:
             if len(c) / 2 < min_len or len(c) < 10:      # findContours walks each chain twice
                 continue
-            ell = cv2.fitEllipse(c)                      # least-squares ellipse fit (Fitzgibbon 1999)
-            (cx, cy), (d1, d2), ang = ell
-            major, minor = max(d1, d2), min(d1, d2)
-            if not (amin <= major <= amax) or minor < 1 or major / minor > p["ratio_max"]:
-                continue                                 # SIZE + SHAPE PRIOR
-            v = vote(gx, gy, mag, ell, p["align"], p["grad_min"])
-            if v is None or v[0] < p["support_min"]:
-                continue
-            support, strength, (x, y, w, h) = v
-            out.append(dict(ellipse=ell, box=(x, y, x + w, y + h), support=support,
-                            strength=strength / (float(np.median(mag)) + 1e-6)))
+            cand = check(cv2.fitEllipse(c), grad, p, amin, amax)   # least-squares fit (Fitzgibbon 1999)
+            if cand:
+                cand["source"] = source
+                out.append(cand)
+    return out
+
+
+def candidates(grey, p, grey_hi=None):
+    """All ellipse candidates for one image (in work-image pixels).
+    1. edges with a few Canny settings (normal, faint, smooth [, adaptive])
+    2. optional (fix b): the same on a 2x bigger image, only for SMALL ellipses
+    3. optional (fix d): regions from threshold + watershed (src/regions.py)
+    The scorer removes the wrong ones later."""
+    H, W = grey.shape
+    amin, amax = p["axis_min"] * W, p["axis_max"] * W
+    out = edge_candidates(grey, p, amin, amax, p["edge_settings"], "edges")
+    if p.get("small_scale") and grey_hi is not None:
+        k = grey_hi.shape[1] / W
+        small_max = p["small_axis_max"] * W
+        for c in edge_candidates(grey_hi, p, amin * k, small_max * k, p["edge_settings"][:2], "small"):
+            (cx, cy), (d1, d2), ang = c["ellipse"]
+            c["ellipse"] = ((cx / k, cy / k), (d1 / k, d2 / k), ang)
+            c["box"] = tuple(v / k for v in c["box"])
+            out.append(c)
+    if p.get("regions"):
+        from .regions import region_candidates
+        out += region_candidates(grey, p, amin, amax)
     return out
 
 

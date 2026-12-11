@@ -22,9 +22,16 @@ FEATURES = [
     "rim_vs_in",   # rim brightness - inside brightness (dark shell -> negative)
     "sat_vs_out",  # inside colour saturation - ring saturation (eggs are often more yellow/brown)
 ]
+# fix (c): two TEXTURE numbers. A bubble is empty inside, an egg has some structure,
+# dirt is very busy inside.
+TEXTURE = [
+    "in_edges",    # fraction of the inside that is Canny edge pixels
+    "in_grad",     # mean gradient strength inside (divided by the image's median gradient)
+]
+ALL_FEATURES = FEATURES + TEXTURE
 
 
-def describe(cand, grey, sat, img_median, img_std):
+def describe(cand, grey, sat, img_median, img_std, extra=None):
     (cx, cy), (d1, d2), ang = cand["ellipse"]
     H, W = grey.shape
     R = max(d1, d2) * 0.75
@@ -43,7 +50,11 @@ def describe(cand, grey, sat, img_median, img_std):
     if inside.sum() < 5 or ring.sum() < 5 or rim.sum() < 5:
         return None
     G, S = grey[y0:y1, x0:x1], sat[y0:y1, x0:x1]
-    return dict(
+    tex = {}
+    if extra is not None:
+        tex = dict(in_edges=float((extra["edges"][y0:y1, x0:x1][inside] > 0).mean()),
+                   in_grad=float(extra["mag"][y0:y1, x0:x1][inside].mean()) / extra["gmed"])
+    return dict(**tex,
         support=cand["support"],
         strength=cand["strength"],
         log_size=float(np.log(max(d1, d2) / W)),

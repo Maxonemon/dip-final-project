@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from .descriptors import FEATURES, describe
-from .ellipses import candidates, nms
+from .ellipses import candidates, gradient, nms
 from .flatfield import flat_field
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +34,10 @@ PARAMS = dict(
     support_min=0.55,                                  # keep candidates with >= 55% YES votes
     ratio_max=2.6,                                     # long/short axis at most 2.6
     axis_min=0.03, axis_max=0.4,                       # size prior (overwritten by shape_prior.json)
+    small_scale=False,                                 # fix (b): extra pass at 2x size for small eggs
+    small_axis_max=0.08,                               #   ... only ellipses smaller than this (fraction of width)
+    regions=False,                                     # fix (d): extra candidates from threshold + watershed
+    texture=False,                                     # fix (c): scorer also uses in_edges, in_grad
     use_scorer=True,                                   # False = method B: score = support only
     score_min=0.5,                                     # final threshold (overwritten by scorer.json)
     nms_iou=0.3,
@@ -47,6 +51,7 @@ def load_params(extra=None):
         if path.exists():
             d = json.load(open(path))
             p.update({k: v for k, v in d.items() if k in ("axis_min", "axis_max", "score_min")})
+            p.update(d.get("pipeline", {}))         # the fixes the scorer was trained with
     p.update(extra or {})
     return p
 
@@ -58,7 +63,7 @@ def load_scorer():
 
 def logistic_score(f, sc):
     """score = 1 / (1 + exp(-(b + sum_i w_i * (x_i - mean_i) / std_i)))"""
-    z = sc["bias"] + sum(w * (f[k] - m) / s for k, w, m, s in zip(FEATURES, sc["weights"], sc["mean"], sc["std"]))
+    z = sc["bias"] + sum(w * (f[k] - m) / s for k, w, m, s in zip(sc["features"], sc["weights"], sc["mean"], sc["std"]))
     return 1.0 / (1.0 + np.exp(-z))
 
 
@@ -68,15 +73,23 @@ def prepare(img, p):
     flat = flat_field(small, p["sigma_frac"])
     grey = cv2.cvtColor(flat, cv2.COLOR_BGR2GRAY).astype(np.float32)
     sat = cv2.cvtColor(flat, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
-    return s, small, flat, grey, sat
+    grey_hi = None
+    if p.get("small_scale"):
+        w2 = min(2 * p["work_width"], max(img.shape[1], p["work_width"]) * 2)
+        k = w2 / img.shape[1]
+        hi = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        grey_hi = cv2.cvtColor(flat_field(hi, p["sigma_frac"]), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return s, small, flat, grey, sat, grey_hi
 
 
 def candidates_with_features(img, p):
-    s, small, flat, grey, sat = prepare(img, p)
+    s, small, flat, grey, sat, grey_hi = prepare(img, p)
     med, std = float(np.median(grey)), float(grey.std()) + 1e-6
+    gx, gy, mag, gmed = gradient(grey, p["grad_blur"])
+    extra = dict(edges=cv2.Canny(cv2.GaussianBlur(grey, (0, 0), 1.5).astype(np.uint8), 30, 80), mag=mag, gmed=gmed)
     cands = []
-    for c in nms([dict(c, score=c["support"]) for c in candidates(grey, p)], 0.5):
-        f = describe(c, grey, sat, med, std)
+    for c in nms([dict(c, score=c["support"]) for c in candidates(grey, p, grey_hi)], 0.5):
+        f = describe(c, grey, sat, med, std, extra)
         if f is not None:
             c["features"] = f
             cands.append(c)
