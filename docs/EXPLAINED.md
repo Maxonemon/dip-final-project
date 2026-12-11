@@ -11,7 +11,7 @@ Every number here comes from the code in this repo. File names are given so you 
 - **Goal:** find each egg, draw its outline, and count the eggs.
 - **Question:** can a classical method (no neural network) that knows "eggs are ellipses of a known size" do as well as a deep detector (YOLO)?
 - **Two methods, same data, same scoring:** my classical pipeline vs YOLOv8n.
-- **Short answer:** see section 8. The shape prior makes the classical method *much* better than a naive one, but YOLO is still clearly better.
+- **Short answer:** see section 8. The shape prior makes the classical method much better than a tuned naive one (F1 0.15 -> 0.39), but YOLO is still clearly better (F1 0.82).
 
 ---
 
@@ -32,9 +32,10 @@ Every number here comes from the code in this repo. File names are given so you 
 
 ---
 
-## 3. The classical pipeline (method C), step by step
+## 3. The classical pipeline (final method C2), step by step
 
-Code: `src/pipeline.py` (main), `src/flatfield.py`, `src/ellipses.py`, `src/descriptors.py`.
+Code: `src/pipeline.py` (main), `src/flatfield.py`, `src/ellipses.py`, `src/regions.py`, `src/descriptors.py`.
+C2 = C1 (steps 1-9 below) + two extra candidate sources: adaptive Canny (in step 3) and watershed regions (step 3b).
 All knobs are in `PARAMS` at the top of `src/pipeline.py`.
 
 ### Step 1 — Resize to 1024 px wide
@@ -61,8 +62,19 @@ All knobs are in `PARAMS` at the top of `src/pipeline.py`.
 
 - **What it does:** finds thin lines where brightness changes fast. The egg shell is such a line.
 - **How (from class):** blur -> gradient (Sobel) -> keep only the local maximum across the edge (non-maximum suppression) -> two thresholds (hysteresis): strong edges (> high) are kept, weak edges (> low) are kept only if they touch a strong edge.
-- **We run it 3 times** and keep all results: (low 30, high 80, blur 1.5), (15, 40, 1.5) for faint eggs, (30, 80, 3.0) for grainy images. More settings = more eggs found; the scorer removes the wrong ones later.
+- **We run it 4 times** and keep all results: (low 30, high 80, blur 1.5), (15, 40, 1.5) for faint eggs, (30, 80, 3.0) for grainy images, and one **adaptive** setting (C2): high = the 90th percentile of this image's own gradient strength, low = 0.4 * high. A faint image then gets lower thresholds by itself. More settings = more eggs found; the scorer removes the wrong ones later.
 - **Knob:** `edge_settings`.
+
+### Step 3b — Extra candidates from regions + WATERSHED (C2)
+
+Code: `src/regions.py`.
+- **What it does:** a second way to propose ellipses, not from edges but from blobs.
+  1. contrast = |grey - local background| (local background = median filter 51 px). So eggs that are darker OR lighter than around both show up.
+  2. Otsu threshold -> blobs, closing (join gaps), fill holes, opening (remove specks).
+  3. **Watershed** on the distance transform: each pixel = distance to the background; the centre of each blob is a peak; water rises from each peak; where two lakes meet we build a dam = the cut between two touching eggs.
+  4. Each piece -> least-squares ellipse -> the **same** size prior (step 5) and the **same** vote (step 6) as the edge candidates.
+- **Why:** some eggs have a broken outline but a clear blob. In method A, watershed was the whole method and failed; here it only **proposes** ellipses, and the vote + scorer decide.
+- **Knob:** `regions` (True / False).
 
 ### Step 4 — Fit an ellipse to every edge chain
 
@@ -134,8 +146,8 @@ All brightness differences are divided by the image's standard deviation, so dar
   - each descriptor is standardised: `x' = (x - mean) / std` (mean and std from training candidates)
   - `z = bias + w1 * x1' + w2 * x2' + ... + w9 * x9'`
   - `score = 1 / (1 + e^(-z))`
-- **Training** (`scripts/train_scorer.py`): run steps 1-8 on the training images -> 4,367 candidates. A candidate is "egg" (1) if it overlaps a real egg box with IoU >= 0.5 -> 254 are eggs. `class_weight="balanced"` because there are 16 times more non-eggs.
-- **Learned weights** (bias = -1.84):
+- **Training** (`scripts/train_scorer.py`): run steps 1-8 on the training images -> 4,367 candidates in C1 (6,352 in C2). A candidate is "egg" (1) if it overlaps a real egg box with IoU >= 0.5 -> 254 are eggs in C1 (270 in C2). `class_weight="balanced"` because there are about 20 times more non-eggs.
+- **Learned weights of C1** (bias = -1.84). C2's weights are almost the same (support +1.28, log_size +1.13, sat_vs_out +0.73, ratio -0.73...), which shows the scorer is stable:
 
 | Descriptor | Weight | Reading |
 |---|---|---|
@@ -160,7 +172,7 @@ All brightness differences are divided by the image's standard deviation, so dar
   - z = -1.84 + 2.55 + 4.06 - 0.49 + 0.34 + 0.62 - 0.46 + 0.04 - 0.04 - 0.04 = 4.74 (code: 4.75, rounding)
   - score = 1 / (1 + e^(-4.75)) = 1 / (1 + 0.0087) = 0.99 -> EGG
   - A rejected candidate in the same image: support 0.57, ratio 2.57 -> z = -5.73 -> score = 0.003 -> not an egg.
-- **Threshold:** keep score >= 0.8. Chosen on the **validation** images (the threshold with the best F1). Not on the test images.
+- **Threshold:** keep score >= 0.85 in C2 (0.8 in C1). Chosen on the **validation** images (the threshold with the best F1). Not on the test images.
 - **Knob:** `score_min`. Lower -> more eggs found, more false alarms. Higher -> fewer false alarms, more missed eggs.
 - **Is this still classical?** Yes: the features are hand-made image measurements, and logistic regression is a linear model with 10 numbers I can show and explain. There is no neural network and no learned image filter.
 
@@ -170,13 +182,16 @@ The final egg = its fitted ellipse. So the classical method gives a **mask** (th
 
 ---
 
-## 4. Why the first classical try failed (method A, the baseline)
+## 4. The naive classical baseline (method A) and why it fails
 
-Code: `src/baseline_watershed.py`. Steps: flat-field -> grey -> Otsu threshold -> morphology -> watershed -> ellipse fit -> rules.
+Code: `src/baseline_watershed.py`. Steps: flat-field -> contrast image -> Otsu threshold -> morphology -> watershed -> ellipse fit -> rules (size, ratio, solidity, ellipse fit). No vote, no scorer.
+
+**Version 1 (untuned):** contrast = darkness (255 - grey). Test F1 = 0.02, about 35 "eggs" per image, only 1 in 100 real.
+**Version 2 (tuned, the one in the results):** same tuning budget as C (section 8b): 48 settings on 120 training images, then the score threshold (0.8) on validation. The best setting uses contrast = |grey - local background| instead of darkness, closing radius 7, a stricter ellipse-fit rule (0.88) and fewer watershed cuts. Test F1 = 0.15, count error 1.25.
 
 - **Otsu** picks the threshold that best separates two groups of pixel values (it maximises the variance *between* the two groups). In these images, the darkest things are **dirt**, not eggs. Eggs are often the same colour as the background, with only a thin shell. So Otsu selected dirt, or half the image when the contrast was low.
 - **Watershed** (distance transform + water rising from the peaks, dams where the lakes meet) cut every big dirt blob into many small round pieces. Each piece looked like a small ellipse -> about **32 false eggs per image**.
-- Result on the test images: F1 = 0.02. This is the "before" number.
+- After tuning, the false alarms drop a lot, but A still finds only 13% of the eggs: a blob only works when the egg is clearly darker or lighter than everything around it.
 - **Lesson:** for these eggs, the useful signal is the **shape of the outline**, not the darkness. That is why method C uses edges + ellipse votes.
 
 ---
@@ -211,7 +226,7 @@ Code: `src/metrics.py`. The same code scores both methods.
 - precision = TP / (TP + FP)  -> "of what I found, how much is right?"
 - recall = TP / (TP + FN)  -> "of the real eggs, how many did I find?"
 - F1 = 2 * P * R / (P + R)
-- **Example (method C on the test images):** TP = 35, FP = 41, FN = 70
+- **Example (method C1 on the test images):** TP = 35, FP = 41, FN = 70
   - precision = 35 / (35 + 41) = 35 / 76 = 0.46
   - recall = 35 / (35 + 70) = 35 / 105 = 0.33
   - F1 = 2 * 0.46 * 0.33 / (0.46 + 0.33) = 0.304 / 0.79 = 0.38 (the code uses the exact values 35/76 and 35/105 and gets 0.387)
@@ -245,31 +260,59 @@ Code: `src/metrics.py`. The same code scores both methods.
 
 | Method | Precision | Recall | F1 | mAP@0.5 | Count error (eggs/image) | Seconds/image |
 |---|---|---|---|---|---|---|
-| A: threshold + watershed | 0.01 | 0.21 | 0.02 | 0.04 | 33.71 | 0.54 |
-| B: edge ellipses + vote + size prior | 0.24 | 0.35 | 0.29 | 0.18 | 1.77 | 0.38 |
-| C: B + descriptors + scorer | 0.46 | 0.33 | 0.39 | 0.22 | 1.00 | 0.34 |
-| C without size prior | 0.43 | 0.33 | 0.37 | 0.22 | 1.03 | 4.43 |
-| YOLOv8n (deep) | 0.88 | 0.77 | 0.82 | 0.87 | 0.51 | 0.11 |
+| A: threshold + watershed (tuned) | 0.17 | 0.13 | 0.15 | 0.08 | 1.25 | 0.23 |
+| B: edge ellipses + vote + size prior | 0.24 | 0.35 | 0.29 | 0.18 | 1.77 | 0.18 |
+| C1: B + descriptors + scorer | 0.46 | 0.33 | 0.39 | 0.22 | 1.00 | 0.18 |
+| C2 (final): C1 + adaptive edges + watershed regions | 0.46 | 0.34 | 0.39 | 0.22 | 0.97 | 1.18 |
+| C2 without size prior | 0.43 | 0.34 | 0.38 | 0.22 | 1.02 | 2.34 |
+| YOLOv8n (deep) | 0.88 | 0.77 | 0.82 | 0.87 | 0.51 | 0.47 |
 
 Test set: 65 images, 105 eggs. A detection counts if IoU >= 0.5.
 
+(Seconds per image are rough: measured on a shared 2-core CPU.)
+
 How to read it:
-- **A -> B (edges + ellipse vote + size prior):** F1 goes from 0.02 to 0.29, and the count error from 33.7 to 1.8 eggs per image. The shape idea is what makes classical work at all here.
-- **B -> C (descriptors + scorer):** precision goes from 0.24 to 0.46 (half the false alarms are removed), recall stays about the same (0.35 -> 0.33). F1 0.29 -> 0.39.
-- **C without the size prior:** almost the same accuracy (F1 0.37 vs 0.39) but **13 times slower** (4.43 vs 0.34 s per image), because thousands more ellipses must be checked. The scorer already uses `log_size`, so it partly learns the size rule by itself. So in my method, the size prior mostly buys **speed**, and a little precision.
-- **YOLO vs C:** YOLO is clearly better: F1 0.82 vs 0.39, mAP 0.87 vs 0.22, count error 0.51 vs 1.00, and it is even faster (0.11 s per image on a CPU).
-- **The big limit of C is recall (0.33):** on the training images only 58% of the eggs even become a candidate (step 3-6). An egg that is never a candidate can never be found.
+- **A tuned -> B (edges + ellipse vote + size prior):** F1 0.15 -> 0.29, recall 0.13 -> 0.35. Finding eggs by their **outline shape** instead of by blobs is what works.
+- **B -> C1 (descriptors + scorer):** precision 0.24 -> 0.46 (about 2 of 3 false alarms removed), recall stays about the same. F1 0.29 -> 0.39.
+- **C1 -> C2 (adaptive edges + watershed regions):** on validation F1 went 0.38 -> 0.42, but on test only 0.387 -> 0.393 (one more egg found). With only 82 validation eggs, a +0.04 gain is mostly noise. Honest conclusion: the two fixes help very little.
+- **C2 without the size prior:** F1 0.38 vs 0.39, and about 2 times slower. The scorer already uses `log_size`, so it partly learns the size rule by itself. The size prior mostly buys **speed** and a little precision.
+- **YOLO vs C2:** YOLO is clearly better: F1 0.82 vs 0.39, mAP 0.87 vs 0.22, count error 0.51 vs 0.97.
+- **The big limit of the classical method is recall (0.34):** on the training images only 62% of the eggs even become a candidate. An egg that is never a candidate can never be found.
 
-**Answer to my question:** No. With a shape prior, classical segmentation becomes about 20 times better than a naive classical method, but it is not competitive with a small deep detector on this dataset. It can still win on some images: on 5170.jpg it found 4 of 5 small dark-rimmed eggs, YOLO found 2.
+**Answer to my question:** No. With a shape prior, classical segmentation is much better than a tuned naive classical method (F1 0.15 -> 0.39), but it is not competitive with a small deep detector on this dataset (0.82). It can still win on some images: on 5170.jpg it found 4 of 5 small dark-rimmed eggs, YOLO found 2.
 
-**Fair comparison, what I did:** same images, same split, same scoring code, same IoU rule; both thresholds chosen on validation; YOLO used 1 class like the classical method.
-**What is not perfectly fair:** YOLO learns from the images directly; my method learns only 10 numbers (scorer) + 2 numbers (size prior). YOLO was trained on a CPU for only 30 epochs: with a GPU and more data it would probably be even better.
+### 8b. Is the comparison fair? (tuning budget)
 
----
+| Method | What was tuned | On which images |
+|---|---|---|
+| A | 48 settings (contrast type, threshold offset, closing, watershed distance, ellipse-fit rule) + score threshold | 120 train + validation |
+| B | support threshold and edge settings (about 15 settings) | 80 train |
+| C1 | B + scorer weights (logistic regression) + score threshold | all 298 train + validation |
+| C2 | C1 + 4 fixes tried one by one, kept the 2 that improved validation F1 (rule fixed before seeing the numbers) | all 298 train + validation |
+| YOLO | default settings, 30 epochs, confidence threshold | 298 train + validation |
+
+- Same images, same split, same scoring code, same IoU rule for every method. Every threshold chosen on validation, never on test.
+- **Honesty note:** the test images were run twice: once after C1 (old results in `results/v1/`), once after the fair-tuning round. Nothing was chosen by looking at the test numbers.
+- **What is still not perfectly fair:** YOLO learns from the pixels directly; the classical methods learn only a few numbers. YOLO was trained on a CPU for only 30 epochs with default settings: with a GPU and more data it would probably be even better.
+
+### 8c. Fixes I tried for C (validation, 82 eggs)
+
+| Version | Candidate recall (train) | Val precision | Val recall | Val F1 |
+|---|---|---|---|---|
+| C1 (as before) | 0.58 | 0.39 | 0.37 | 0.380 |
+| + a: adaptive Canny | 0.59 | 0.40 | 0.39 | 0.395 |
+| + b: small-egg scale (2x image) | 0.61 | 0.39 | 0.34 | 0.366 |
+| + c: texture numbers in scorer | 0.58 | 0.40 | 0.35 | 0.377 |
+| + d: watershed region candidates | 0.61 | 0.42 | 0.39 | 0.403 |
+| **C2 = + a + d (kept)** | 0.62 | 0.42 | 0.41 | **0.420** |
+| all four | 0.64 | 0.44 | 0.38 | 0.408 |
+
+- (b) finds more small eggs as candidates, but also many more small false ones, so F1 goes down.
+- (c) the two texture numbers (edge pixels inside, gradient inside) add nothing the scorer did not already know from `in_texture`.
 
 ## 9. Failure cases (pictures in `results/failures/`)
 
-Red box = real egg, green = correct detection, magenta = false alarm.
+Red box = real egg, green = correct detection, magenta = false alarm. (Pictures made with C1; C2 makes the same kinds of errors.)
 
 1. **Very small eggs** (`C_7082.jpg`, `C_6985.jpg`, `C_6837.jpg`): some eggs are only about 20-30 px long, at the bottom of the size prior. Their edge chains are too short to fit a good ellipse (`min_arc`), so they never become candidates. -> Missed eggs.
 2. **Round dirt that IS an ellipse of egg size** (`C_2359.jpg`, `C_7082.jpg`, `C_393.jpg`): grey round particles with a clean oval outline. They pass the vote and the size prior, and the scorer is not always sure. This is the **main limit of a shape prior**: it cannot separate two objects that have the same shape. YOLO also uses texture and context inside the box, so it makes fewer of these errors.
@@ -289,7 +332,8 @@ python scripts/demo.py NEW_IMAGE.jpg --yolo                     # any new image,
 python scripts/demo.py NEW_IMAGE.jpg --set support_min=0.75     # stricter vote -> fewer candidates
 python scripts/demo.py NEW_IMAGE.jpg --set score_min=0.5        # looser scorer -> more eggs, more false alarms
 python scripts/demo.py NEW_IMAGE.jpg --set axis_min=0.1         # size prior: only big eggs
-python scripts/demo.py NEW_IMAGE.jpg --set use_scorer=false score_min=0.8   # method B (no scorer)
+python scripts/demo.py NEW_IMAGE.jpg --set use_scorer=false score_min=0.8   # no scorer: score = support only
+python scripts/demo.py NEW_IMAGE.jpg --set regions=false       # switch off the watershed candidates
 ```
 
 The picture is saved in `results/demo/<name>_steps.jpg`:
