@@ -24,19 +24,39 @@ from src import baseline_watershed, pipeline  # noqa: E402
 from src.metrics import evaluate  # noqa: E402
 
 
-def method_A(img):
+def params_A():
+    """Method A with the best setting from scripts/tune.py A (same tuning budget as C)."""
     p = dict(baseline_watershed.PARAMS, **json.load(open(ROOT / "results/shape_prior.json")))
-    return [(d["box"], d["score"]) for d in baseline_watershed.run(img, p)]
+    tuned = ROOT / "results/tuning_A.json"
+    if tuned.exists():
+        p.update(json.load(open(tuned))["best"]["setting"])
+    return p
+
+
+def method_A(img):
+    return [(d["box"], d["score"]) for d in baseline_watershed.run(img, params_A())]
+
+
+BASE = dict(edge_settings=[(30, 80, 1.5), (15, 40, 1.5), (30, 80, 3.0)], regions=False, small_scale=False,
+            texture=False)
+SCORER_C1 = json.load(open(ROOT / "results/scorer_C1.json"))
 
 
 def method_B(img):
-    return [(d["box"], d["score"]) for d in pipeline.run(img, dict(use_scorer=False, score_min=0.8))]
+    return [(d["box"], d["score"]) for d in pipeline.run(img, dict(BASE, use_scorer=False, score_min=0.8), scorer=None)]
+
+
+def method_C1(img):
+    """First version of C (before the fair-tuning round)."""
+    p = dict(BASE, score_min=SCORER_C1["score_min"])
+    return [(d["box"], d["score"]) for d in pipeline.run(img, p, scorer=SCORER_C1)]
 
 
 ELLIPSES = []   # method C also keeps its ellipses (they are the segmentation, used by dice.py)
 
 
 def method_C(img):
+    """Final classical method C2: C + adaptive edges + watershed region candidates (results/scorer.json)."""
     eggs = pipeline.run(img)
     ELLIPSES.append([dict(box=list(d["box"]), ellipse=d["ellipse"], score=d["score"]) for d in eggs])
     return [(d["box"], d["score"]) for d in eggs]
@@ -58,9 +78,31 @@ def method_Y(img):
     return [(tuple(b.tolist()), float(c)) for b, c in zip(r.boxes.xyxy, r.boxes.conf)]
 
 
-METHODS = dict(A=method_A, B=method_B, C=method_C, C_no_prior=method_C_no_prior, Y=method_Y)
-NAMES = dict(A="A: threshold + watershed", B="B: edge ellipses + vote + size prior",
-             C="C: B + descriptors + scorer", C_no_prior="C without size prior", Y="YOLOv8n (deep)")
+METHODS = dict(A=method_A, B=method_B, C1=method_C1, C=method_C, C_no_prior=method_C_no_prior, Y=method_Y)
+NAMES = dict(A="A: threshold + watershed (tuned)", B="B: edge ellipses + vote + size prior",
+             C1="C1: B + descriptors + scorer", C="C2 (final): C1 + adaptive edges + watershed regions",
+             C_no_prior="C2 without size prior", Y="YOLOv8n (deep)")
+
+
+THRESHOLDS = ROOT / "results/val_thresholds.json"
+
+
+def threshold(m):
+    if m == "Y":
+        return json.load(open(ROOT / "results/yolo_threshold.json"))["conf"]
+    return json.load(open(THRESHOLDS)).get(m, 0.0) if THRESHOLDS.exists() else 0.0
+
+
+def choose_val_threshold(m):
+    """For methods whose score is not yet thresholded (A): pick the score threshold with the best F1 on val."""
+    import numpy as np
+    per = [(METHODS[m](cv2.imread(str(p))), g) for p, g in load_split("val")]
+    best = max(((float(round(t, 2)), evaluate(per, score_min=t)) for t in np.arange(0.0, 0.96, 0.05)),
+               key=lambda x: x[1]["f1"])
+    d = json.load(open(THRESHOLDS)) if THRESHOLDS.exists() else {}
+    d[m] = best[0]
+    json.dump(d, open(THRESHOLDS, "w"), indent=1)
+    print(f"{m}: best score threshold on validation = {best[0]} (F1 {best[1]['f1']:.3f})")
 
 
 def main(which):
@@ -70,10 +112,7 @@ def main(which):
         t = time.time()
         per = [(METHODS[m](img), g) for p, g, img in data]
         sec = (time.time() - t) / len(data)
-        if m == "Y":   # YOLO keeps all boxes for AP; for P/R/F1/count we use the conf threshold chosen on val
-            thr = json.load(open(ROOT / "results/yolo_threshold.json"))["conf"]
-        else:
-            thr = 0.0
+        thr = threshold(m)   # chosen on validation (0 = the method already applied its own threshold)
         r = evaluate(per, score_min=thr)
         r["sec_per_image"] = sec
         out[m] = r
@@ -99,4 +138,7 @@ def main(which):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or list(METHODS))
+    if len(sys.argv) > 2 and sys.argv[1] == "--val-threshold":
+        choose_val_threshold(sys.argv[2])
+    else:
+        main(sys.argv[1:] or list(METHODS))
