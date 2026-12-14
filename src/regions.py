@@ -19,7 +19,7 @@ from .ellipses import check, gradient
 
 def region_candidates(grey, p, amin, amax):
     g8 = np.clip(grey, 0, 255).astype(np.uint8)
-    contrast = cv2.absdiff(g8, cv2.medianBlur(g8, 51))
+    contrast = cv2.absdiff(g8, cv2.medianBlur(g8, p.get("bg_median", 51)))
     contrast = cv2.GaussianBlur(contrast, (0, 0), 2)
     _, m = cv2.threshold(contrast, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))

@@ -67,6 +67,20 @@ def logistic_score(f, sc):
     return 1.0 / (1.0 + np.exp(-z))
 
 
+def scaled(p):
+    """Bigger working image = finer detail. Pixel-based sizes (blurs, filter sizes) grow with
+    the image, so each step means the same thing in real egg size. At 1024 px nothing changes."""
+    k = p["work_width"] / 1024
+    if k == 1:
+        return p
+    q = dict(p)
+    q["edge_settings"] = [(a, b, c * k) if a != "auto" else (a, b, c * k) for a, b, c in p["edge_settings"]]
+    q["grad_blur"] = p["grad_blur"] * k
+    q["bg_median"] = int(p.get("bg_median", 51) * k) | 1
+    q["canny_blur"] = 1.5 * k
+    return q
+
+
 def prepare(img, p):
     s = p["work_width"] / img.shape[1]
     small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -83,10 +97,11 @@ def prepare(img, p):
 
 
 def candidates_with_features(img, p):
+    p = scaled(p)
     s, small, flat, grey, sat, grey_hi = prepare(img, p)
     med, std = float(np.median(grey)), float(grey.std()) + 1e-6
     gx, gy, mag, gmed = gradient(grey, p["grad_blur"])
-    extra = dict(edges=cv2.Canny(cv2.GaussianBlur(grey, (0, 0), 1.5).astype(np.uint8), 30, 80), mag=mag, gmed=gmed)
+    extra = dict(edges=cv2.Canny(cv2.GaussianBlur(grey, (0, 0), p.get("canny_blur", 1.5)).astype(np.uint8), 30, 80), mag=mag, gmed=gmed)
     cands = []
     for c in nms([dict(c, score=c["support"]) for c in candidates(grey, p, grey_hi)], 0.5):
         f = describe(c, grey, sat, med, std, extra)

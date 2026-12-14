@@ -36,14 +36,14 @@ PARAMS = dict(
 )
 
 
-def to_contrast(img, mode):
+def to_contrast(img, mode, median=51):
     """mode 0: 255 - grey (dark things become bright).
     mode 1: |grey - local background|, local background = median filter 51 px.
     Mode 1 also finds eggs that are LIGHTER than the background."""
     if mode == 0:
         return to_darkness(img)
     grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    bg = cv2.medianBlur(grey, 51)
+    bg = cv2.medianBlur(grey, median)
     return cv2.absdiff(grey, bg)
 
 
@@ -70,7 +70,8 @@ def clean(mask, p):
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * p["close_px"] + 1,) * 2)
     m = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
     m = ndi.binary_fill_holes(m).astype(np.uint8)
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    o = 2 * p.get("open_px", 2) + 1
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (o, o)))
     n, lab, stats, _ = cv2.connectedComponentsWithStats(m)
     min_area = p["min_area_frac"] * m.size
     keep = np.zeros(n, bool)
@@ -146,7 +147,9 @@ def run(img, p=None, debug=False):
     s = p["work_width"] / img.shape[1]
     small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     ff = flat_field(small, p["sigma_frac"])
-    dark = to_contrast(ff, int(p["contrast"]))
+    k = p["work_width"] / 1024                       # bigger image: pixel sizes grow with it
+    p = dict(p, blur=p["blur"] * k, close_px=int(round(p["close_px"] * k)), open_px=int(round(2 * k)))
+    dark = to_contrast(ff, int(p["contrast"]), int(51 * k) | 1)
     mask, t = threshold(dark, p)
     mask = clean(mask, p)
     labels = split(mask, p)

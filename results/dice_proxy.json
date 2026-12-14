@@ -1,0 +1,14 @@
+{
+ "C2 (fitted ellipse)": {
+  "eggs": 105,
+  "found": 36,
+  "dice_all": 0.288,
+  "dice_found_only": 0.839
+ },
+ "YOLO (ellipse in box)": {
+  "eggs": 105,
+  "found": 81,
+  "dice_all": 0.689,
+  "dice_found_only": 0.893
+ }
+}
