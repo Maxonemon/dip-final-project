@@ -310,6 +310,37 @@ How to read it:
 - (b) finds more small eggs as candidates, but also many more small false ones, so F1 goes down.
 - (c) the two texture numbers (edge pixels inside, gradient inside) add nothing the scorer did not already know from `in_texture`.
 
+### 8d. Round 3: the same three upgrades for every method
+
+After the fair tuning, I gave every method the same three upgrades. Every choice was made on validation; the test set was read once.
+
+| Upgrade | What I did | Result |
+|---|---|---|
+| Bigger input (classical) | work at 1536 and 2048 px instead of 1024; blurs and kernels grow with the image | A: val F1 0.13 -> 0.18 at 1536, but test 0.15 -> 0.15 (no change). C2: val 0.42 -> 0.33 at 1536 (edges break into small pieces: candidate recall 0.62 -> 0.54), so C2 stays at 1024 |
+| Bigger input (YOLO) | run the 640 model at 960, 1280, 2x2 tiles; then retrain at 1024 | only resizing hurts (val 0.83 -> 0.74 -> 0.68, tiles 0.76). Retrained at 1024: best on val (0.86) |
+| More training (YOLO) | 150 epochs on a free Colab GPU (T4), flips up-down, rotation +-15 degrees | test F1 0.82 -> 0.85 at 640 px |
+| Fusion | YOLO boxes + C2 eggs that YOLO missed (or weighted box fusion) | val 0.86 -> 0.78, test 0.80 -> 0.75: every added egg on test was a false alarm |
+
+Test results, round 3 (full table in `results/round3_table.md`):
+
+- YOLO 150 epochs GPU, 640 px: P 0.81, R 0.89, **F1 0.85**, mAP 0.88, count error 0.40
+- YOLO 150 epochs GPU, 1024 px (chosen on validation): P 0.86, R 0.74, **F1 0.80**, mAP 0.85, count error 0.55
+- A at 1536 px: F1 0.15. C2 unchanged: F1 0.39.
+
+**Surprise:** validation chose the 1024 model, but on test the 640 model is better. The 1024 model is unsure about small eggs: recall on eggs under 40 px is 0.47 (640 model: 0.88). Its threshold (0.5) was chosen on only 64 validation images.
+
+**Dice (stand-in).** The labels are boxes, so the "true" egg region is the ellipse inside the true box. Dice = 2 x overlap / (area A + area B).
+
+| Method | Found | Dice on found eggs | Dice, missed = 0 |
+|---|---|---|---|
+| C2 (rotated ellipse) | 36/105 | 0.84 | 0.29 |
+| YOLO 640 (ellipse in box) | 93/105 | 0.85 | 0.75 |
+| YOLO 1024 (ellipse in box) | 78/105 | 0.87 | 0.65 |
+
+So when C2 finds an egg, its outline is as good as YOLO's. The problem is finding the egg.
+
+How the GPU detections came back: the Colab browser download did not reach my PC, so Colab printed the detections as text (confidence >= 0.05, whole pixels), and they were copied with a checksum. They are in `results/cache/`.
+
 ## 9. Failure cases (pictures in `results/failures/`)
 
 Red box = real egg, green = correct detection, magenta = false alarm. (Pictures made with C1; C2 makes the same kinds of errors.)
