@@ -1,0 +1,14 @@
+{
+ "YOLO 30 ep CPU @640 (ellipse in box)": [
+  "per_image_Y.json",
+  0.4
+ ],
+ "YOLO GPU @640 (ellipse in box)": [
+  "per_image_Y_e150_640.json",
+  0.4
+ ],
+ "YOLO GPU @1024 (ellipse in box)": [
+  "per_image_Y_e150_1024.json",
+  0.5
+ ]
+}

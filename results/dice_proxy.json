@@ -5,10 +5,22 @@
   "dice_all": 0.288,
   "dice_found_only": 0.839
  },
- "YOLO (ellipse in box)": {
+ "YOLO 30 ep CPU @640 (ellipse in box)": {
   "eggs": 105,
   "found": 81,
   "dice_all": 0.689,
   "dice_found_only": 0.893
+ },
+ "YOLO GPU @640 (ellipse in box)": {
+  "eggs": 105,
+  "found": 93,
+  "dice_all": 0.751,
+  "dice_found_only": 0.848
+ },
+ "YOLO GPU @1024 (ellipse in box)": {
+  "eggs": 105,
+  "found": 78,
+  "dice_all": 0.648,
+  "dice_found_only": 0.873
  }
 }
