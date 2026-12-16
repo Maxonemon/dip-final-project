@@ -1,0 +1,7 @@
+{
+ "what": "YOLOv8n-seg trained on Google Colab (T4 GPU), 150 epochs, imgsz 640, batch 16, seed 0, patience 50, flipud 0.5, degrees 15. Masks = the oval inside each true box (the dataset has boxes only). Same split, same scoring code as src/metrics.py. Threshold chosen on validation. Dice vs the oval inside each true box (missed eggs = 0).",
+ "threshold": 0.3,
+ "val": {"precision": 0.852, "recall": 0.841, "f1": 0.847, "ap50": 0.888, "count_mae": 0.266, "tp": 69, "fp": 12, "fn": 13},
+ "test": {"precision": 0.846, "recall": 0.838, "f1": 0.842, "ap50": 0.863, "count_mae": 0.385, "tp": 88, "fp": 16, "fn": 17},
+ "dice_all": 0.741, "dice_found": 0.884, "found": 88, "eggs": 105
+}
