@@ -1,4 +1,4 @@
-"""DEMO APP: go through the final exam photos and see how each method does.
+"""DEMO APP: go through the test images and see how each method does.
 
 Run (inside the project folder, venv active):
     python -m streamlit run app.py
@@ -27,7 +27,7 @@ GREEN, ORANGE, BLUE, WHITE = (0, 200, 0), (0, 140, 255), (255, 80, 0), (255, 255
 YOLO_W = ROOT / "runs/yolo_egg_gpu/weights/best.pt"           # 150 epochs on GPU
 if not YOLO_W.exists():
     YOLO_W = ROOT / "runs/yolo_egg/weights/best.pt"           # 30 epochs on CPU
-YOLO_CONF = 0.4                                               # chosen on the practice exam
+YOLO_CONF = 0.4                                               # chosen on the validation set
 A_SCORE = json.load(open(ROOT / "results/val_thresholds.json"))["A"]
 
 st.set_page_config(page_title="Worm egg demo", layout="wide")
@@ -115,7 +115,7 @@ if "i" not in st.session_state:
     st.session_state.i = 0
 
 st.sidebar.title("Worm egg demo")
-st.sidebar.caption("Final exam: 65 photos the methods never saw before.")
+st.sidebar.caption("Test set: 65 images the methods never saw.")
 b1, b2 = st.sidebar.columns(2)
 if b1.button("◀ Previous"):
     st.session_state.i = (st.session_state.i - 1) % len(photos)
