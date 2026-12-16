@@ -17,7 +17,9 @@ from skimage.segmentation import watershed
 from .ellipses import check, gradient
 
 
-def region_candidates(grey, p, amin, amax):
+def watershed_labels(grey, p, amin):
+    """Steps 1-3: blobs from the contrast threshold, cut apart by watershed.
+    Returns the label image (0 = background, 1..n = one piece each) and the blob mask."""
     g8 = np.clip(grey, 0, 255).astype(np.uint8)
     contrast = cv2.absdiff(g8, cv2.medianBlur(g8, p.get("bg_median", 51)))
     contrast = cv2.GaussianBlur(contrast, (0, 0), 2)
@@ -30,7 +32,11 @@ def region_candidates(grey, p, amin, amax):
     markers = np.zeros(m.shape, np.int32)
     for i, (r, c) in enumerate(peaks, 1):
         markers[r, c] = i
-    labels = watershed(-dist, markers, mask=m)
+    return watershed(-dist, markers, mask=m), m
+
+
+def region_candidates(grey, p, amin, amax):
+    labels, _ = watershed_labels(grey, p, amin)
     grad = gradient(grey, p["grad_blur"])
     out = []
     for lab in range(1, labels.max() + 1):

@@ -1,15 +1,12 @@
-"""DEMO APP: pick a photo, pick the methods, move the settings, see the eggs.
+"""DEMO APP: go through the final exam photos and see how each method does.
 
 Run (inside the project folder, venv active):
-    pip install streamlit
-    streamlit run app.py
+    python -m streamlit run app.py
 It opens in your browser. Everything runs on your laptop (CPU).
 
-Colours on the photo:
-    green ovals   = my oval method (C)
-    orange ovals  = simple rules (A: threshold + watershed)
-    blue boxes    = YOLO
-    white dashed  = the true eggs (only for photos from the dataset)
+Top:    the same photo, 3 methods side by side, with right / false alarms / missed.
+Bottom: my oval method step by step, with the watershed part.
+White dashed boxes = the true eggs.
 """
 import csv
 import json
@@ -22,19 +19,21 @@ import streamlit as st
 from src import baseline_watershed, pipeline
 from src.ellipses import edges_and_gradient
 from src.metrics import iou
+from src.regions import watershed_labels
 
 ROOT = Path(__file__).resolve().parent
 RAW = ROOT / "data" / "raw"
 GREEN, ORANGE, BLUE, WHITE = (0, 200, 0), (0, 140, 255), (255, 80, 0), (255, 255, 255)
-YOLO_MODELS = {
-    "YOLO: 150 epochs on GPU": ROOT / "runs/yolo_egg_gpu/weights/best.pt",
-    "YOLO: 30 epochs on my laptop CPU": ROOT / "runs/yolo_egg/weights/best.pt",
-}
+YOLO_W = ROOT / "runs/yolo_egg_gpu/weights/best.pt"           # 150 epochs on GPU
+if not YOLO_W.exists():
+    YOLO_W = ROOT / "runs/yolo_egg/weights/best.pt"           # 30 epochs on CPU
+YOLO_CONF = 0.4                                               # chosen on the practice exam
+A_SCORE = json.load(open(ROOT / "results/val_thresholds.json"))["A"]
 
 st.set_page_config(page_title="Worm egg demo", layout="wide")
 
 
-# ---------- data -------------------------------------------------------------
+# ---------- data and methods (results are kept, so going back is instant) ------
 @st.cache_data
 def true_boxes():
     out = {}
@@ -46,163 +45,158 @@ def true_boxes():
     return out
 
 
-@st.cache_data
-def test_photos():
-    return json.load(open(ROOT / "data/split.json"))["test"]
-
-
 @st.cache_resource
-def load_yolo(path):
+def yolo():
     from ultralytics import YOLO
-    return YOLO(str(path))
+    return YOLO(str(YOLO_W))
 
 
-def params_A():
-    """Same setting as in the experiments (scripts/evaluate.py)."""
+@st.cache_data
+def run_A(name):
     p = dict(baseline_watershed.PARAMS, **json.load(open(ROOT / "results/shape_prior.json")))
     p.update(json.load(open(ROOT / "results/tuning_A.json"))["best"]["setting"])
-    return p
+    return [d for d in baseline_watershed.run(cv2.imread(str(RAW / name)), p) if d["score"] >= A_SCORE]
 
 
-def hits(boxes, truth):
-    """How many true eggs have a found box with IoU >= 0.5 (one box per egg)."""
-    used, n = set(), 0
+@st.cache_data
+def run_C(name):
+    return pipeline.run(cv2.imread(str(RAW / name)), debug=True)
+
+
+@st.cache_data
+def run_Y(name):
+    r = yolo().predict(cv2.imread(str(RAW / name)), imgsz=640, verbose=False, device="cpu")[0]
+    return [b for b, c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()) if c >= YOLO_CONF]
+
+
+def grade(boxes, truth):
+    """Right = overlaps a true egg by at least half (IoU >= 0.5), one box per egg."""
+    used, ok = set(), 0
     for g in truth:
         best = max(((iou(b, g), i) for i, b in enumerate(boxes) if i not in used), default=(0, -1))
         if best[0] >= 0.5:
             used.add(best[1])
-            n += 1
-    return n
+            ok += 1
+    return ok, len(boxes) - ok, len(truth) - ok
 
 
-# ---------- sidebar: photo, methods, settings ----------------------------------
+def ell(e, k=1.0):
+    (cx, cy), (d1, d2), a = e
+    return (cx * k, cy * k), (d1 * k, d2 * k), a
+
+
+def dashed(img, boxes, t):
+    for x1, y1, x2, y2 in [map(int, b) for b in boxes]:
+        for x in range(x1, x2, 4 * t):
+            cv2.line(img, (x, y1), (min(x + 2 * t, x2), y1), WHITE, t)
+            cv2.line(img, (x, y2), (min(x + 2 * t, x2), y2), WHITE, t)
+        for y in range(y1, y2, 4 * t):
+            cv2.line(img, (x1, y), (x1, min(y + 2 * t, y2)), WHITE, t)
+            cv2.line(img, (x2, y), (x2, min(y + 2 * t, y2)), WHITE, t)
+    return img
+
+
+def show(where, img, caption=None):
+    """Picture as wide as its column (works on old and new Streamlit)."""
+    try:
+        where.image(img, caption=caption, width="stretch")
+    except TypeError:
+        where.image(img, caption=caption, use_container_width=True)
+
+
+def rgb(img):
+    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+
+# ---------- pick a photo --------------------------------------------------------
+photos = json.load(open(ROOT / "data/split.json"))["test"]
+truths = true_boxes()
+if "i" not in st.session_state:
+    st.session_state.i = 0
+
 st.sidebar.title("Worm egg demo")
-src = st.sidebar.radio("Photo", ["From my final exam (test set)", "Upload a new photo"])
-name, img = None, None
-if src.startswith("From"):
-    name = st.sidebar.selectbox("Test photo", test_photos())
-    img = cv2.imread(str(RAW / name))
-else:
-    up = st.sidebar.file_uploader("Photo (jpg / png)", type=["jpg", "jpeg", "png"])
-    if up is not None:
-        img = cv2.imdecode(np.frombuffer(up.read(), np.uint8), cv2.IMREAD_COLOR)
-        name = up.name
+st.sidebar.caption("Final exam: 65 photos the methods never saw before.")
+b1, b2 = st.sidebar.columns(2)
+if b1.button("◀ Previous"):
+    st.session_state.i = (st.session_state.i - 1) % len(photos)
+if b2.button("Next ▶"):
+    st.session_state.i = (st.session_state.i + 1) % len(photos)
+name = st.sidebar.selectbox("Photo", photos, index=st.session_state.i)
+st.session_state.i = photos.index(name)
+st.sidebar.markdown(f"Photo **{st.session_state.i + 1}** of {len(photos)}")
+truth = truths.get(name, [])
+st.sidebar.markdown(f"True eggs in this photo: **{len(truth)}**")
+st.sidebar.caption("White dashed box = a true egg.\nRight = overlaps a true egg by at least half (IoU ≥ 0.5).")
 
-st.sidebar.markdown("### Methods")
-use_A = st.sidebar.checkbox("Simple rules (orange)", value=False)
-use_C = st.sidebar.checkbox("My oval method (green)", value=True)
-use_Y = st.sidebar.checkbox("YOLO (blue)", value=True)
-show_truth = st.sidebar.checkbox("Show true eggs (white)", value=True)
+img = cv2.imread(str(RAW / name))
+t = max(2, img.shape[1] // 300)
 
-base = pipeline.load_params()
-if use_C:
-    with st.sidebar.expander("My oval method: settings", expanded=True):
-        score_min = st.slider("Score limit (step 5)", 0.0, 1.0, float(base["score_min"]), 0.05,
-                              help="Lower = more eggs, more false alarms")
-        support_min = st.slider("Vote: share of YES points (step 4)", 0.2, 0.9, float(base["support_min"]), 0.05,
-                                help="Share of the 90 border points that must sit on a real edge")
-        axis = st.slider("Egg size: long side, share of photo width (step 4)", 0.0, 0.5,
-                         (float(base["axis_min"]), float(base["axis_max"])), 0.005,
-                         help="The shape prior: smaller or bigger ovals are thrown away")
-        ratio_max = st.slider("Max long / short side (step 4)", 1.0, 4.0, float(base["ratio_max"]), 0.1)
-        regions = st.checkbox("Also use watershed candidates (step 2)", value=bool(base["regions"]))
-if use_A:
-    pA = params_A()
-    with st.sidebar.expander("Simple rules: settings", expanded=True):
-        thr_A = st.slider("Score limit", 0.0, 1.0, 0.8, 0.05, help="Score = how well the oval fits the blob")
-        offset_A = st.slider("Threshold shift (+ = stricter)", -40, 40, int(pA["thresh_offset"]), 5)
-        close_A = st.slider("Close gaps (pixels)", 0, 15, int(pA["close_px"]), 1)
-if use_Y:
-    with st.sidebar.expander("YOLO: settings", expanded=True):
-        models = [k for k, v in YOLO_MODELS.items() if v.exists()]
-        if not models:
-            st.error("No YOLO weights found in runs/")
-            use_Y = False
-        else:
-            model_name = st.selectbox("Model", models)
-            conf_Y = st.slider("Confidence limit", 0.05, 0.95, 0.4, 0.05,
-                               help="Lower = more eggs, more false alarms")
+# ---------- 3 methods side by side ------------------------------------------------
+st.markdown(f"## {name}")
+with st.spinner("Running the 3 methods..."):
+    A = run_A(name)
+    eggs, dbg = run_C(name)
+    Y = run_Y(name)
 
-# ---------- run ---------------------------------------------------------------
-if img is None:
-    st.info("Pick or upload a photo on the left.")
-    st.stop()
+cols = st.columns(3)
+for col, title, colour, boxes, draw in [
+    (cols[0], "Simple rules (threshold + watershed)", ORANGE, [d["box"] for d in A],
+     lambda im: [cv2.ellipse(im, ell(d["ellipse"]), ORANGE, t) for d in A]),
+    (cols[1], "My oval method", GREEN, [g["box"] for g in eggs],
+     lambda im: [cv2.ellipse(im, ell(g["ellipse"]), GREEN, t) for g in eggs]),
+    (cols[2], "YOLO (150 epochs, GPU)", BLUE, Y,
+     lambda im: [cv2.rectangle(im, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), BLUE, t) for b in Y]),
+]:
+    im = dashed(img.copy(), truth, t)
+    draw(im)
+    ok, fa, miss = grade(boxes, truth)
+    col.markdown(f"#### {title}")
+    show(col, rgb(im))
+    col.markdown(f"✅ **{ok}** right &nbsp;&nbsp; ❌ **{fa}** false alarm(s) &nbsp;&nbsp; ⚪ **{miss}** missed")
 
-truth = true_boxes().get(name, []) if src.startswith("From") else []
-drawn = img.copy()
-t = max(2, img.shape[1] // 400)          # line thickness grows with the photo
-rows, debug = [], None
+# ---------- my method, step by step -------------------------------------------------
+st.markdown("---")
+st.markdown("## My oval method, step by step")
+p = pipeline.scaled(pipeline.load_params())
+small, grey = dbg["small"], dbg["grey"]
+k = dbg["scale"]                                   # original photo -> working size (1024 px wide)
 
-if use_A:
-    with st.spinner("Simple rules..."):
-        dets = baseline_watershed.run(img, dict(pA, thresh_offset=offset_A, close_px=close_A))
-        dets = [d for d in dets if d["score"] >= thr_A]
-    for d in dets:
-        cv2.ellipse(drawn, tuple(map(tuple, d["ellipse"][:2])) + (d["ellipse"][2],), ORANGE, t)
-    rows.append(("Simple rules", len(dets), [d["box"] for d in dets]))
+lo, hi, blur = p["edge_settings"][0]
+edges, *_ = edges_and_gradient(grey, lo, hi, blur, p["grad_blur"])
 
-if use_C:
-    with st.spinner("My oval method..."):
-        extra = dict(score_min=score_min, support_min=support_min, axis_min=axis[0], axis_max=axis[1],
-                     ratio_max=ratio_max, regions=regions)
-        eggs, debug = pipeline.run(img, extra, debug=True)
-    for g in eggs:
-        cv2.ellipse(drawn, tuple(map(tuple, g["ellipse"][:2])) + (g["ellipse"][2],), GREEN, t)
-        x1, y1 = int(g["box"][0]), int(g["box"][1])
-        cv2.putText(drawn, f"{g['score']:.2f}", (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, t / 3, GREEN, t)
-    rows.append(("My oval method", len(eggs), [g["box"] for g in eggs]))
+labels, blobs = watershed_labels(grey, p, p["axis_min"] * grey.shape[1])
+rng = np.random.default_rng(0)
+colours = rng.integers(60, 255, (labels.max() + 1, 3), dtype=np.uint8)
+colours[0] = 0
+pieces = colours[labels]
+ws = cv2.addWeighted(small, 0.45, pieces, 0.55, 0)
+ws[labels == 0] = (small[labels == 0] * 0.45).astype(np.uint8)
+cuts = cv2.morphologyEx(labels.astype(np.uint16), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
+ws[cuts & (blobs > 0)] = (255, 255, 255)           # white lines = the watershed cuts
 
-if use_Y:
-    with st.spinner("YOLO..."):
-        r = load_yolo(YOLO_MODELS[model_name]).predict(img, imgsz=640, verbose=False, device="cpu")[0]
-    boxes = [b for b, c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()) if c >= conf_Y]
-    for b in boxes:
-        cv2.rectangle(drawn, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), BLUE, t)
-    rows.append(("YOLO", len(boxes), boxes))
+cand = small.copy()
+for c in dbg["candidates"]:
+    cv2.ellipse(cand, c["ellipse"], ORANGE if c.get("source") == "regions" else BLUE, 2)
+n_ws = sum(c.get("source") == "regions" for c in dbg["candidates"])
 
-if show_truth:
-    for g in truth:                       # dashed white box
-        x1, y1, x2, y2 = map(int, g)
-        for x in range(x1, x2, 20):
-            cv2.line(drawn, (x, y1), (min(x + 10, x2), y1), WHITE, t)
-            cv2.line(drawn, (x, y2), (min(x + 10, x2), y2), WHITE, t)
-        for y in range(y1, y2, 20):
-            cv2.line(drawn, (x1, y), (x1, min(y + 10, y2)), WHITE, t)
-            cv2.line(drawn, (x2, y), (x2, min(y + 10, y2)), WHITE, t)
+final = dashed(small.copy(), [[v * k for v in b] for b in truth], 2)
+for c in dbg["kept"]:
+    cv2.ellipse(final, c["ellipse"], GREEN, 3)
+    x1, y1 = int(c["box"][0]), int(c["box"][1])
+    cv2.putText(final, f"{c['score']:.2f}", (x1, max(14, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, GREEN, 2)
 
-# ---------- show ----------------------------------------------------------------
-left, right = st.columns([3, 1])
-try:                                      # newer Streamlit
-    left.image(cv2.cvtColor(drawn, cv2.COLOR_BGR2RGB), caption=name, width="stretch")
-except TypeError:                         # older Streamlit
-    left.image(cv2.cvtColor(drawn, cv2.COLOR_BGR2RGB), caption=name, use_container_width=True)
-with right:
-    st.markdown(f"### Eggs found")
-    if truth:
-        st.markdown(f"True eggs in this photo: **{len(truth)}**")
-    for label, n, boxes in rows:
-        line = f"**{label}**: {n}"
-        if truth:
-            ok = hits(boxes, truth)
-            line += f" — {ok} right, {n - ok} false alarm(s), {len(truth) - ok} missed"
-        st.markdown(line)
-    if truth:
-        st.caption("Right = overlaps a true egg by at least half (IoU ≥ 0.5).")
-
-if use_C and debug is not None:
-    with st.expander("Show the 5 steps of my oval method"):
-        p = pipeline.load_params(extra)
-        lo, hi, blur = p["edge_settings"][0]
-        e, *_ = edges_and_gradient(debug["grey"], lo, hi, blur, p["grad_blur"])
-        small = debug["small"]
-        cand = small.copy()
-        for c in debug["candidates"]:     # red = few YES votes, green = many
-            cv2.ellipse(cand, c["ellipse"], (0, int(255 * c["support"]), int(255 * (1 - c["support"]))), 2)
-        kept = small.copy()
-        for c in debug["kept"]:
-            cv2.ellipse(kept, c["ellipse"], GREEN, 3)
-        c1, c2, c3, c4 = st.columns(4)
-        c1.image(cv2.cvtColor(debug["flat"], cv2.COLOR_BGR2RGB), caption="1. Flat-field (even light)")
-        c2.image(e, caption="2. Canny edges")
-        c3.image(cv2.cvtColor(cand, cv2.COLOR_BGR2RGB), caption=f"3–4. {len(debug['candidates'])} ovals (colour = vote)")
-        c4.image(cv2.cvtColor(kept, cv2.COLOR_BGR2RGB), caption=f"5. Kept by the score: {len(debug['kept'])}")
+r1 = st.columns(3)
+show(r1[0], rgb(dbg["flat"]), caption="1. Flat-field: the light is now even")
+show(r1[1], edges, caption="2a. Canny: the borders (white)")
+show(r1[2], rgb(ws), caption="2b. Watershed: blobs that stand out, cut into pieces (white lines = cuts)")
+r2 = st.columns(3)
+show(r2[0], rgb(cand), caption=f"3-4. Ovals with an egg's size that pass the vote: {len(dbg['candidates'])} "
+            f"(blue = from borders, orange = from watershed: {n_ws})")
+show(r2[1], rgb(final), caption=f"5. Score ≥ {p['score_min']}: {len(dbg['kept'])} egg(s), with their score")
+r2[2].markdown(
+    "**How to read it**\n\n"
+    "1. Even the light.\n"
+    "2. Find egg candidates two ways: **Canny** borders, and **watershed** pieces.\n"
+    "3. Fit an oval on each one.\n"
+    "4. Keep ovals with an egg's size whose border passes the **90-point vote**.\n"
+    "5. The **score** (9 numbers per oval) decides: egg or not.")
