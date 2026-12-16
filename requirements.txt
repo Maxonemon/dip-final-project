@@ -4,3 +4,5 @@ scikit-image
 scipy
 matplotlib
 ultralytics
+scikit-learn
+streamlit

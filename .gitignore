@@ -6,3 +6,4 @@ runs_yolo.log
 ablate.log
 eval2.log
 tune_A.log
+venv/
