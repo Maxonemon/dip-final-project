@@ -66,7 +66,9 @@ def main():
     title6 = f"6 final: {len(eggs)} eggs (classical)"
     if a.yolo:
         from ultralytics import YOLO
-        r = YOLO(str(ROOT / "runs/yolo_egg/weights/best.pt")).predict(img, imgsz=640, verbose=False, device="cpu")[0]
+        w = ROOT / "runs/yolo_egg_gpu/weights/best.pt"   # 150 epochs on GPU; falls back to the 30-epoch CPU model
+        w = w if w.exists() else ROOT / "runs/yolo_egg/weights/best.pt"
+        r = YOLO(str(w)).predict(img, imgsz=640, verbose=False, device="cpu")[0]
         import json
         conf = json.load(open(ROOT / "results/yolo_threshold.json"))["conf"]
         n = 0
