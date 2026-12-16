@@ -1,0 +1,8 @@
+{
+ "A simple rules (ellipse in box)": {
+  "eggs": 105,
+  "found": 14,
+  "dice_all": 0.113,
+  "dice_found_only": 0.846
+ }
+}
