@@ -51,22 +51,28 @@ def yolo():
     return YOLO(str(YOLO_W))
 
 
-@st.cache_data
-def run_A(name):
+def decode(data):
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+
+@st.cache_data(max_entries=50)
+def run_A(data):
+    """All candidates of the simple rules, with their score (the score limit is applied later)."""
     p = dict(baseline_watershed.PARAMS, **json.load(open(ROOT / "results/shape_prior.json")))
     p.update(json.load(open(ROOT / "results/tuning_A.json"))["best"]["setting"])
-    return [d for d in baseline_watershed.run(cv2.imread(str(RAW / name)), p) if d["score"] >= A_SCORE]
+    return baseline_watershed.run(decode(data), p)
 
 
-@st.cache_data
-def run_C(name):
-    return pipeline.run(cv2.imread(str(RAW / name)), debug=True)
+@st.cache_data(max_entries=50)
+def run_C(data, score_min, axis_min):
+    return pipeline.run(decode(data), dict(score_min=score_min, axis_min=axis_min), debug=True)
 
 
-@st.cache_data
-def run_Y(name):
-    r = yolo().predict(cv2.imread(str(RAW / name)), imgsz=640, verbose=False, device="cpu")[0]
-    return [b for b, c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()) if c >= YOLO_CONF]
+@st.cache_data(max_entries=50)
+def run_Y(data):
+    """All YOLO boxes with their confidence (the confidence limit is applied later)."""
+    r = yolo().predict(decode(data), imgsz=640, verbose=False, device="cpu")[0]
+    return list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
 
 
 def grade(boxes, truth):
@@ -115,28 +121,60 @@ if "i" not in st.session_state:
     st.session_state.i = 0
 
 st.sidebar.title("Worm egg demo")
-st.sidebar.caption("Test set: 65 images the methods never saw.")
-b1, b2 = st.sidebar.columns(2)
-if b1.button("◀ Previous"):
-    st.session_state.i = (st.session_state.i - 1) % len(photos)
-if b2.button("Next ▶"):
-    st.session_state.i = (st.session_state.i + 1) % len(photos)
-name = st.sidebar.selectbox("Photo", photos, index=st.session_state.i)
-st.session_state.i = photos.index(name)
-st.sidebar.markdown(f"Photo **{st.session_state.i + 1}** of {len(photos)}")
-truth = truths.get(name, [])
-st.sidebar.markdown(f"True eggs in this photo: **{len(truth)}**")
-st.sidebar.caption("White dashed box = a true egg.\nRight = overlaps a true egg by at least half (IoU ≥ 0.5).")
+source = st.sidebar.radio("Photo", ["Test set (65 images)", "Upload my own photo"])
+truth, data = [], None
+if source.startswith("Test"):
+    b1, b2 = st.sidebar.columns(2)
+    if b1.button("◀ Previous"):
+        st.session_state.i = (st.session_state.i - 1) % len(photos)
+    if b2.button("Next ▶"):
+        st.session_state.i = (st.session_state.i + 1) % len(photos)
+    name = st.sidebar.selectbox("Test photo", photos, index=st.session_state.i)
+    st.session_state.i = photos.index(name)
+    data = (RAW / name).read_bytes()
+    truth = truths.get(name, [])
+    st.sidebar.markdown(f"True eggs in this photo: **{len(truth)}** (white dashed boxes)")
+else:
+    up = st.sidebar.file_uploader("Microscope photo (jpg or png)", type=["jpg", "jpeg", "png"])
+    if up is not None:
+        data, name = up.getvalue(), up.name
+        st.sidebar.caption("No true boxes for this photo: only the number of eggs found is shown.")
 
-img = cv2.imread(str(RAW / name))
+st.sidebar.markdown("### Settings")
+base = pipeline.load_params()
+SLIDERS = ("c_score", "c_size", "a_score", "y_conf")
+
+
+def reset():
+    for k in SLIDERS:
+        st.session_state.pop(k, None)
+
+
+c_score = st.sidebar.slider("My method: score limit", 0.30, 0.95, float(base["score_min"]), 0.05, key="c_score",
+                            help="Lower = more eggs found, but more false alarms")
+c_size = st.sidebar.slider("My method: minimum egg size (% of photo width)", 1.0, 15.0,
+                           round(float(base["axis_min"]) * 100, 1), 0.5, key="c_size",
+                           help="Bigger = small eggs disappear")
+a_score = st.sidebar.slider("Simple rules: score limit", 0.30, 0.95, float(A_SCORE), 0.05, key="a_score")
+y_conf = st.sidebar.slider("YOLO: confidence limit", 0.05, 0.95, YOLO_CONF, 0.05, key="y_conf",
+                           help="Lower = more eggs found, but more false alarms")
+st.sidebar.button("Reset settings", on_click=reset)
+
+if data is None:
+    st.info("Upload a microscope photo on the left.")
+    st.stop()
+img = decode(data)
+if img is None:
+    st.error("Cannot read this file as an image.")
+    st.stop()
 t = max(2, img.shape[1] // 300)
 
 # ---------- 3 methods side by side ------------------------------------------------
 st.markdown(f"## {name}")
 with st.spinner("Running the 3 methods..."):
-    A = run_A(name)
-    eggs, dbg = run_C(name)
-    Y = run_Y(name)
+    A = [d for d in run_A(data) if d["score"] >= a_score]
+    eggs, dbg = run_C(data, c_score, c_size / 100)
+    Y = [b for b, c in run_Y(data) if c >= y_conf]
 
 cols = st.columns(3)
 for col, title, colour, boxes, draw in [
@@ -149,15 +187,18 @@ for col, title, colour, boxes, draw in [
 ]:
     im = dashed(img.copy(), truth, t)
     draw(im)
-    ok, fa, miss = grade(boxes, truth)
     col.markdown(f"#### {title}")
     show(col, rgb(im))
-    col.markdown(f"✅ **{ok}** right &nbsp;&nbsp; ❌ **{fa}** false alarm(s) &nbsp;&nbsp; ⚪ **{miss}** missed")
+    if truth:
+        ok, fa, miss = grade(boxes, truth)
+        col.markdown(f"✅ **{ok}** right &nbsp;&nbsp; ❌ **{fa}** false alarm(s) &nbsp;&nbsp; ⚪ **{miss}** missed")
+    else:
+        col.markdown(f"**{len(boxes)}** egg(s) found")
 
 # ---------- my method, step by step -------------------------------------------------
 st.markdown("---")
 st.markdown("## My oval method, step by step")
-p = pipeline.scaled(pipeline.load_params())
+p = pipeline.scaled(pipeline.load_params(dict(score_min=c_score, axis_min=c_size / 100)))
 small, grey = dbg["small"], dbg["grey"]
 k = dbg["scale"]                                   # original photo -> working size (1024 px wide)
 
