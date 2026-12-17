@@ -1,0 +1,14 @@
+{
+ "what": "My oval method (C2) trained and tested on the full Helminth dataset, Kaggle notebook, 4 CPU cores (scripts/kaggle_full.py)",
+ "images": 11174,
+ "split": {"train": 7821, "val": 1676, "test": 1677},
+ "note": "the 65 test images of the main study are always in the test set",
+ "train_eggs": 9668,
+ "prior": {"axis_min": 0.0322, "axis_max": 0.3118},
+ "train_candidates": 185158,
+ "train_candidate_recall": 0.62,
+ "threshold": 0.85,
+ "val":         {"precision": 0.307, "recall": 0.337, "f1": 0.321, "ap50": 0.135, "count_mae": 1.22},
+ "test_all":    {"precision": 0.301, "recall": 0.334, "f1": 0.317, "ap50": 0.131, "count_mae": 1.25},
+ "test_old_65": {"precision": 0.468, "recall": 0.352, "f1": 0.402, "ap50": 0.225, "count_mae": 0.98}
+}

@@ -7,3 +7,4 @@ ablate.log
 eval2.log
 tune_A.log
 venv/
+_backup_before_sync/

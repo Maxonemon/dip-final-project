@@ -2,7 +2,7 @@
 
 DIP final project #8 (DAUST).
 **Question:** can shape priors (ellipses of known size) make classical segmentation competitive with a deep detector (YOLO)?
-**Short answer (test set, 65 images, 105 eggs):** no. The shape prior takes the classical method from F1 0.15 (tuned threshold + watershed) to 0.39, but YOLOv8n reaches F1 0.80–0.85, even after giving every method the same three upgrades (bigger input, more training, fusion).
+**Short answer (test set, 65 images, 105 eggs):** no. The shape prior takes the classical method from F1 0.15 (tuned threshold + watershed) to 0.39, but YOLOv8n reaches F1 0.80 and YOLOv8n-seg 0.84, even after giving every method the same three upgrades (bigger input, more training, fusion). Training the classical method on the full dataset (7,821 images) does not change this (F1 0.32 on 1,677 test images).
 Full explanation of every step: `docs/EXPLAINED.md`.
 
 ## Results (test images, round 3 = after the upgrades)
@@ -19,28 +19,50 @@ Full explanation of every step: `docs/EXPLAINED.md`.
 | YOLOv8n 150 ep GPU, 640 px | 0.81 | 0.89 | 0.85 | 0.88 | 0.40 | — |
 | **YOLOv8n 150 ep GPU, 1024 px (chosen on val)** | 0.86 | 0.74 | 0.80 | 0.85 | 0.55 | — |
 | Fusion: YOLO 1024 + C2 (chosen on val) | 0.75 | 0.74 | 0.75 | 0.59 | 0.63 | — |
+| **YOLOv8n-seg 150 ep GPU, 640 px (masks = ellipse in box)** | 0.85 | 0.84 | 0.84 | 0.86 | 0.39 | — |
 
 Test set: 65 images, 105 eggs. IoU >= 0.5. Every threshold and choice made on validation. GPU-trained YOLO detections saved on Colab at conf >= 0.05 (CPU time not measured).
 
-Dice (egg region = ellipse inside the true box, a stand-in because the labels are boxes): on found eggs C2 0.84, YOLO 0.85–0.87; with missed eggs = 0: C2 0.29, YOLO 0.65–0.75 (`results/dice_proxy.json`).
+Dice (egg region = ellipse inside the true box, a stand-in because the labels are boxes), on found eggs: A 0.85, C2 0.84, YOLO 1024 0.87, YOLO-seg 0.88. With missed eggs counted as 0: A 0.11, C2 0.29, YOLO 1024 0.65, YOLO-seg 0.74 (`results/dice_proxy*.json`, `results/yolo_seg.json`).
+
+Every method draws a good outline when it finds an egg; the difference is in finding the eggs. Only 62% of the eggs ever become an ellipse candidate in the classical method.
+
+## Full dataset (Kaggle)
+
+`scripts/kaggle_full.py` trains the classical method (size prior + scorer, threshold on validation) on the full dataset: 11,174 images, split 7,821 / 1,676 / 1,677 (the 65 test images above are kept in the test set).
+
+| Test set | Precision | Recall | F1 | mAP@0.5 | Count error |
+|---|---|---|---|---|---|
+| 1,677 images | 0.30 | 0.33 | 0.32 | 0.13 | 1.25 |
+| the same 65 images as above | 0.47 | 0.35 | 0.40 | 0.23 | 0.98 |
+
+26 times more training images leave the result almost unchanged: the limit is the candidate step (still 62% of eggs found as candidates), not the amount of data (`results/full_dataset.json`).
 
 Earlier test runs: round 1 in `results/v1/`, round 2 in `results/v2/`.
 
 ## Setup (Windows, once)
 
 ```
-cd C:\Users\abdou\Documents\cv\dip-final-project
-pip install -r requirements.txt scikit-learn
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
 python scripts\prepare.py            # needs data\raw\ (the 427 images) -> split + YOLO labels
 ```
 
-## Live demo
+## Demo app
 
+```
+venv\Scripts\activate
+python -m streamlit run app.py
+```
+Pick a test image or upload a new one, see the 3 methods side by side (right / false alarms / missed),
+change a few settings, and see the classical method step by step (flat-field, Canny, watershed pieces, ellipses, scores).
+
+Command-line demo (saves a 6-panel picture in `results\demo\`):
 ```
 python scripts\demo.py data\raw\1622.jpg --yolo
 python scripts\demo.py NEW_IMAGE.jpg --set support_min=0.75 score_min=0.6
 ```
-Picture saved in `results\demo\`.
 
 ## Reproduce everything
 
@@ -66,6 +88,9 @@ python scripts\round3.py                       # A at 1536 px + GPU YOLO on test
 python scripts\hybrid.py val runs\e150_1024\weights\best.pt 1024   # fusion, chosen on val
 python scripts\hybrid.py test runs\e150_1024\weights\best.pt 1024
 python scripts\dice_proxy.py                   # Dice with the ellipse-in-box stand-in
+python scripts\dice_proxy_A.py                 # same, for method A
+#   YOLO-seg: scripts\colab_yolo_seg.py in Google Colab (GPU) -> results\yolo_seg.json
+#   full dataset: scripts\kaggle_full.py in a Kaggle notebook -> results\full_dataset.json
 ```
 
 ## Data
